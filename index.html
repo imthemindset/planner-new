@@ -3692,7 +3692,23 @@ function aiWelcome(){
    ${on?'':`<button class="ai-setup-card" data-action="ai-setup"><b>✨ Ligue a IA completa (grátis)</b><span>Sem ela eu funciono no modo básico: frases simples e leitura de fotos por OCR. Com ela entendo qualquer frase, notas, contas e PDFs e respondo perguntas.</span></button>`}
   </div>`;
 }
-function aiLogHtml(){return AIS.msgs.length?AIS.msgs.map(aiMsgHtml).join(''):aiWelcome();}
+// cada visita ao assistente começa limpa; o histórico fica em "Conversas anteriores"
+const aiDayLbl=ts=>{if(!ts)return '';const d=new Date(ts),k=`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;return k===todayStr()?'Hoje':k===addDays(todayStr(),-1)?'Ontem':fmtDate(k);};
+function aiLogHtml(){
+  const from=AIS.showOld?0:Math.min(AIS.hideUntil||0,AIS.msgs.length);
+  let h='';
+  if(from>0)h+=`<button class="ai-old" data-action="ai-old">${ico('chevL')}<span>Conversas anteriores</span><em>${Math.ceil(from/2)}</em></button>`;
+  let last='';
+  for(let m=from;m<AIS.msgs.length;m++){
+    const msg=AIS.msgs[m];
+    if(AIS.showOld&&m===(AIS.hideUntil||0)&&m>0){h+=`<div class="ai-day new"><span>Agora</span></div>`;last='__now';}
+    else if(AIS.showOld&&m<(AIS.hideUntil||0)&&msg.role==='user'){const d=aiDayLbl(msg.ts)||'Antes';if(d!==last){h+=`<div class="ai-day"><span>${esc(d)}</span></div>`;last=d;}}
+    h+=aiMsgHtml(msg,m);
+  }
+  if(from>=AIS.msgs.length)h+=aiWelcome();
+  if(AIS.showOld&&(AIS.hideUntil||0)>0)h=`<button class="ai-old" data-action="ai-old-hide">${ico('x')}<span>Esconder conversas anteriores</span></button>`+h;
+  return h;
+}
 function aiFilesHtml(){return AIS.files.map((f,i)=>`<div class="ai-chipf">${f.thumb?`<img src="${esc(f.thumb)}" alt="">`:'📄'}<span>${esc(f.file.name||'arquivo')}</span><button data-action="ai-unfile" data-i="${i}" aria-label="Remover anexo">${ico('x')}</button></div>`).join('');}
 function micMode(){
   const SRx=window.SpeechRecognition||window.webkitSpeechRecognition,m=AIC().voice||'auto';
@@ -3705,7 +3721,7 @@ extraViews.ai=()=>{
   return `<div class="ai-wrap">
    <header class="ai-head"><button class="icon-btn ai-back" data-view="home" aria-label="Voltar">${ico('chevL')}</button>
     <div class="ai-ttl"><h1>Assistente</h1><p><i class="ai-dot ${on?'on':''}"></i>${on?'IA conectada':'Modo básico'}</p></div>
-    ${AIS.msgs.length?`<button class="icon-btn" data-action="ai-clear" aria-label="Limpar conversa">${ico('trash')}</button>`:''}
+    ${AIS.msgs.length?`<button class="icon-btn" data-action="ai-clear" aria-label="Apagar histórico de conversas" title="Apagar histórico">${ico('trash')}</button>`:''}
     <button class="icon-btn" data-action="ai-setup" aria-label="Configurar a IA">${ico('gear')}</button></header>
    ${banner()}
    <div id="ai-log" class="ai-log" aria-live="polite">${aiLogHtml()}</div>
@@ -3721,7 +3737,7 @@ extraViews.ai=()=>{
     <p id="ai-hint" class="ai-hint">${micMode()==='kbd'?'🎤 Para falar, use o microfone do teclado: não pede permissão.':''}</p>
    </div></div>`;
 };
-function aiScroll(){requestAnimationFrame(()=>{window.scrollTo({top:document.documentElement.scrollHeight,behavior:'smooth'});});}
+function aiScroll(){requestAnimationFrame(()=>{const fresh=!AIS.showOld&&(AIS.hideUntil||0)>=AIS.msgs.length;window.scrollTo({top:fresh?0:document.documentElement.scrollHeight,behavior:fresh?'auto':'smooth'});});}
 function aiPaint(){
   const log=elx('ai-log');if(!log||state.view!=='ai')return;
   log.innerHTML=aiLogHtml();const f=elx('ai-files');if(f)f.innerHTML=aiFilesHtml();aiScroll();
@@ -3736,8 +3752,8 @@ async function aiSend(extra){
   if(!text&&!files.length){if(ta)ta.focus();return;}
   if(AIS.listening&&AIS.rec)try{AIS.rec.abort();}catch{}
   AIS.draft='';if(ta){ta.value='';aiGrow();}aiHint('');
-  const um={role:'user',text,thumbs:files.map(f=>f.thumb).filter(Boolean),fileNames:files.filter(f=>!f.thumb).map(f=>f.file.name||'arquivo')};
-  const am={role:'ai',busy:'Entendendo…',items:[]};
+  const um={role:'user',ts:Date.now(),text,thumbs:files.map(f=>f.thumb).filter(Boolean),fileNames:files.filter(f=>!f.thumb).map(f=>f.file.name||'arquivo')};
+  const am={role:'ai',ts:Date.now(),busy:'Entendendo…',items:[]};
   AIS.msgs.push(um,am);AIS.sending=true;aiPaint();
   try{await aiProcess(text,files,am);}
   catch(e){console.error(e);am.text='Algo deu errado ao processar. Tente de novo.';}
@@ -3848,6 +3864,8 @@ async function aiKeyTest(btn){
 Object.assign(actions,{
   'fab-ai'(){toggleFab(false);state.view='ai';state.settingsPage=null;render();window.scrollTo(0,0);},
   'ai-send'(){aiSend();},
+  'ai-old'(){AIS.showOld=true;const log=elx('ai-log');if(log){log.innerHTML=aiLogHtml();window.scrollTo({top:0,behavior:'smooth'});}},
+  'ai-old-hide'(){AIS.showOld=false;aiPaint();},
   'ai-sug'(el){const t=el.dataset.t;const ta=elx('ai-in');if(ta)ta.value='';aiSend(t);},
   'ai-mic'(){aiMic();},
   'ai-unfile'(el){AIS.files.splice(+el.dataset.i,1);const f=elx('ai-files');if(f)f.innerHTML=aiFilesHtml();},
@@ -3859,7 +3877,7 @@ Object.assign(actions,{
   'ai-restore'(el){const it=AIS.msgs[+el.dataset.m].items[+el.dataset.i];if(it){it.state='draft';aiPersist();aiPaint();}},
   'ai-edit'(el){aiEdit(+el.dataset.m,+el.dataset.i);},
   'ai-edit-apply'(el){aiEditApply(!!el.dataset.go);},
-  async 'ai-clear'(){if(await confirmSheet('Limpar conversa','Os lançamentos já feitos continuam salvos. Só a conversa é apagada.','Limpar')){AIS.msgs=[];aiPersist();render();}},
+  async 'ai-clear'(){if(await confirmSheet('Apagar histórico','Apaga esta conversa e as anteriores. Os lançamentos já feitos continuam salvos.','Apagar')){AIS.msgs=[];AIS.hideUntil=0;AIS.showOld=false;aiPersist();render();}},
   'ai-setup'(){aiSetup();},
   async 'ai-key-save'(el){
     const v=(elx('ai-key')||{}).value||'';const key=v.trim().replace(/\s+/g,'');
@@ -3893,7 +3911,10 @@ document.addEventListener('paste',e=>{
   if(fs.length){e.preventDefault();aiAddFiles(fs);}
 });
 // esconder a barra de baixo e o + dentro do assistente; rolar até a última mensagem ao abrir
-render=(orig=>function(){orig();document.body.classList.toggle('ai-mode',state.view==='ai');if(state.view==='ai'){aiGrow();aiScroll();}})(render);
+render=(orig=>function(){
+  if(state.view==='ai'&&AIS.lastView!=='ai'){AIS.hideUntil=AIS.msgs.length;AIS.showOld=false;}
+  AIS.lastView=state.view;
+  orig();document.body.classList.toggle('ai-mode',state.view==='ai');if(state.view==='ai'){aiGrow();aiScroll();}})(render);
 // botão no menu do + e atalho na tela inicial
 (()=>{const menu=$('.fab-menu');if(menu&&!menu.querySelector('[data-action=fab-ai]'))menu.insertAdjacentHTML('beforeend','<button class="fab-item ai" role="menuitem" data-action="fab-ai"><span aria-hidden="true">✨</span> Assistente IA</button>');})();
 viewHome=(orig=>function(){
@@ -3937,6 +3958,12 @@ pageMedia=(orig=>function(){return `<div class="card"><h3>✨ Assistente IA</h3>
 .ai-dot{width:8px;height:8px;border-radius:50%;background:#94a3b8;display:inline-block}.ai-dot.on{background:var(--income);box-shadow:0 0 0 3px rgba(52,211,153,.2)}
 .ai-log{flex:1;display:flex;flex-direction:column;gap:14px;padding-bottom:12px}
 .ai-hello{text-align:center;padding:18px 4px}
+.ai-old{align-self:center;display:inline-flex;align-items:center;gap:8px;padding:8px 14px;border-radius:999px;background:var(--card);border:1px solid var(--line);font-size:13px;font-weight:700;color:var(--muted)}
+.ai-old svg{width:16px;height:16px;transform:rotate(90deg)}.ai-old em{font-style:normal;background:var(--grad);color:#fff;border-radius:99px;padding:1px 8px;font-size:12px}
+.ai-old[data-action=ai-old-hide] svg{transform:none}
+.ai-day{display:flex;align-items:center;gap:10px;color:var(--muted);font-size:12px;font-weight:700}
+.ai-day::before,.ai-day::after{content:"";flex:1;height:1px;background:var(--line)}
+.ai-day.new{color:var(--brand)}
 .ai-hello .ai-orb{width:64px;height:64px;border-radius:22px;margin:0 auto 12px}.ai-hello .ai-orb svg{width:32px;height:32px}
 .ai-hello h2{margin:0 0 6px;font-size:21px}.ai-hello p{margin:0 auto 16px;max-width:420px;font-size:14px}
 .ai-sugs{display:flex;flex-wrap:wrap;gap:8px;justify-content:center}
