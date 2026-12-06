@@ -257,7 +257,7 @@ pre.code{background:rgba(148,163,184,.15);border-radius:12px;padding:12px;font-s
 /* =====================================================================
    0. CONFIGURAÇÃO E CONSTANTES
    ===================================================================== */
-const APP_VERSION='2.4';
+const APP_VERSION='2.5';
 const FB_VER='10.12.0';
 const firebaseConfig={
   apiKey:"AIzaSyCdLPPg0DNm99j5sL02QGONqa_LQZ4Ns7M",
@@ -4196,6 +4196,70 @@ AI_SUGS.splice(6,1,'Quanto gastei este mês?','Gastei algo ontem?','Quanto receb
 .rq-tx .amt{font-size:14px}
 .rq-card .ai-lnk{margin-top:8px}
 .rq-cmp{padding:12px 14px;border-radius:16px;background:linear-gradient(135deg,rgba(99,102,241,.14),rgba(217,70,239,.10));font-size:14px;line-height:1.45}
+`;document.head.appendChild(st);})();
+
+/* =====================================================================
+   27. TELA RELATÓRIOS: gráficos e análises saem do Início
+   ===================================================================== */
+ICONS.chart='<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>';
+NAV.splice(NAV.findIndex(n=>n.v==='tx')+1,0,{v:'reports',i:'chart',l:'Relatórios'});
+// barra de baixo no celular: Início, Lançamentos, +, Relatórios, Metas (Ajustes vai para o ⚙️ do topo)
+buildShell=(orig=>function(){
+  orig();
+  const pick=v=>{const n=NAV.find(x=>x.v===v);return `<button class="nav-btn" data-view="${n.v}">${ico(n.i)}<span>${n.l}</span></button>`;};
+  $('#bottom').innerHTML=pick('home')+pick('tx')+'<div></div>'+pick('reports')+pick('goals');
+})(buildShell);
+topbar=(orig=>function(t,s,w=true){
+  return orig(t,s,w).replace(/<\/div><\/header>\s*$/,`<button class="icon-btn only-m" data-view="settings" aria-label="Ajustes" title="Ajustes">${ico('gear')}</button></div></header>`);
+})(topbar);
+const RP_SEC=['Despesas por categoria','Saúde financeira','Receitas × despesas (6 meses)','Evolução do saldo no mês'];
+const rpSecRe=t=>new RegExp(`<section class="card"><h3>${t.replace(/[()×]/g,m=>'\\'+m)}</h3>[\\s\\S]*?</section>`);
+const _viewHomeFull=viewHome;
+viewHome=function(){
+  let h=_viewHomeFull();
+  RP_SEC.forEach(t=>{h=h.replace(rpSecRe(t),'');});
+  if(state.tx.length)h+=`<button class="rp-link" data-view="reports">${ico('chart')}<span><b>Relatórios e análises</b><small>Categorias, evolução, comparativos e maiores gastos</small></span>${ico('chevR')}</button>`;
+  return h;
+};
+function viewReports(){
+  const m=state.month,list=monthTx(m),s=sums(list),ps=sums(monthTx(prevMonth(m))),R=fmRange(m);
+  const head=`${banner()}${topbar('Relatórios',`Análises de ${monthLabel(m)}`)}`;
+  if(!state.tx.length)return head+`<div class="card empty">${illus()}<h3>Ainda não há o que analisar</h3><p class="muted">Faça alguns lançamentos e os relatórios aparecem aqui.</p><button class="btn primary" data-action="fab-ai">✨ Lançar com o assistente</button></div>`;
+  const full=_viewHomeFull(),grab=t=>{const x=full.match(rpSecRe(t));return x?x[0]:'';};
+  // números do mês
+  const today=todayStr(),cur=m===monthOf(today),elapsed=cur?Math.max(1,diffDays(R.start,today)+1):R.days;
+  const exp=list.filter(t=>t.type==='expense'),byDay={};exp.forEach(t=>{byDay[t.date]=(byDay[t.date]||0)+t.amount;});
+  const topDay=Object.entries(byDay).sort((a,b)=>b[1]-a[1])[0];
+  const rate=s.income>0?(s.income-s.expense)/s.income*100:null;
+  const kpi=(l,v,sub,cls='')=>`<div class="card stat"><div class="lbl">${l}</div><div class="val ${cls}">${v}</div><div class="delta">${sub}</div></div>`;
+  const kpis=`<div class="stats">
+    ${kpi('Gasto médio por dia',brl((cur?exp.filter(t=>t.date<=today).reduce((x,t)=>x+t.amount,0):s.expense)/elapsed),cur?`nos ${elapsed} dia${elapsed>1?'s':''} até hoje`:`em ${R.days} dias`,'expense')}
+    ${kpi('Dia de maior gasto',topDay?brl(topDay[1]):'—',topDay?fmtDate(topDay[0]):'sem gastos')}
+    ${kpi('Lançamentos',String(list.length),`${exp.length} despesa${exp.length!==1?'s':''} · ${list.filter(t=>t.type==='income').length} receita${list.filter(t=>t.type==='income').length!==1?'s':''}`)}
+    ${kpi('Taxa de poupança',rate!=null?rate.toFixed(0)+'%':'—',rate==null?'sem receitas no mês':rate>=20?'acima da meta de 20%':'meta saudável: 20%')}
+  </div>`;
+  // categorias x mês anterior
+  const cc=catTotals(list,'expense'),pc=catTotals(monthTx(prevMonth(m)),'expense');
+  const cats=[...new Set([...Object.keys(cc),...Object.keys(pc)])].map(c=>[c,cc[c]||0,pc[c]||0]).sort((a,b)=>b[1]-a[1]);
+  const cmp=`<section class="card"><h3>Categorias vs. mês anterior</h3>${cats.length?`<div class="rp-table">${cats.slice(0,8).map(([c,v,p])=>{const d=p>0?(v-p)/p*100:null,[ic]=catInfo('expense',c);return `<div class="rp-tr"><span>${ic} ${esc(c)}</span><b>${brl(v)}</b><em class="${d==null?'':d>5?'bad':d<-5?'ok':''}">${d==null?(v>0?'novo':'—'):Math.abs(d)<1?'=':(d>0?'▲ ':'▼ ')+Math.abs(d).toFixed(0)+'%'}</em></div>`;}).join('')}</div><p class="muted small" style="margin:10px 0 0">Total: ${brl(s.expense)} agora, ${brl(ps.expense)} no mês anterior.</p>`:miniEmpty('Sem despesas','Nenhuma despesa neste mês nem no anterior.')}</section>`;
+  // maiores gastos
+  const top=[...exp].sort((a,b)=>b.amount-a.amount).slice(0,6);
+  const topH=`<section class="card"><h3>Maiores gastos do mês</h3>${top.length?top.map(t=>txRow(t,true)).join(''):miniEmpty('Sem gastos','Nenhuma despesa neste mês.')}</section>`;
+  const ask=`<section class="card rp-ask"><h3>✨ Pergunte ao assistente</h3><p class="muted small" style="margin-top:0">Relatórios sob medida: dias, períodos, categorias ou um lugar específico.</p><div class="ai-sugs" style="justify-content:flex-start">${['Quanto gastei esta semana?','Quanto gastei de Uber este mês?','Compare outubro com novembro','O que tenho pendente para pagar?'].map(q=>`<button class="chip" data-action="rp-ask" data-t="${esc(q)}">${esc(q)}</button>`).join('')}</div></section>`;
+  return head+kpis+`<div class="grid g2">${grab('Despesas por categoria')}${cmp}${grab('Receitas × despesas (6 meses)')}${grab('Evolução do saldo no mês')}${topH}${grab('Saúde financeira')}</div>`+ask;
+}
+extraViews.reports=viewReports;
+actions['rp-ask']=el=>{state.view='ai';render();window.scrollTo(0,0);aiSend(el.dataset.t);};
+render=(orig=>function(){orig();if(state.view==='reports'&&!state.loading)drawCharts();})(render);
+(()=>{const st=document.createElement('style');st.textContent=`
+.only-m{display:grid}@media(min-width:900px){.only-m{display:none}}
+.rp-link{display:flex;align-items:center;gap:14px;width:100%;text-align:left;margin-top:14px;padding:16px;border-radius:22px;background:linear-gradient(135deg,rgba(99,102,241,.14),rgba(217,70,239,.10));border:1px solid rgba(168,85,247,.3)}
+.rp-link>svg{width:22px;height:22px;flex:none;color:var(--brand)}.rp-link span{flex:1}.rp-link b{display:block}.rp-link small{color:var(--muted);font-size:13px}
+.rp-table{display:grid;gap:2px}
+.rp-tr{display:grid;grid-template-columns:minmax(0,1fr) auto 64px;gap:10px;align-items:center;padding:9px 2px;border-bottom:1px solid var(--line);font-size:14px}
+.rp-tr:last-child{border-bottom:0}.rp-tr span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rp-tr em{font-style:normal;font-weight:800;font-size:12.5px;text-align:right;color:var(--muted)}.rp-tr em.bad{color:var(--expense)}.rp-tr em.ok{color:var(--income)}
+.rp-ask{margin-top:14px}
 `;document.head.appendChild(st);})();
 
 boot();
