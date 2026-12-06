@@ -4454,6 +4454,29 @@ hooks.afterLoad.push(()=>{
 });
 (()=>{const sp=SPAGES.find(x=>x.id==='notif');if(sp)sp.d='Despesas do dia, lançamentos e resumo semanal';})();
 
+/* =====================================================================
+   30. iPhone (app na Tela de Início): área do relógio, topo estreito e textos do mês vazio
+   ===================================================================== */
+(()=>{const st=document.createElement('style');st.textContent=`
+.main{padding-top:calc(16px + env(safe-area-inset-top))}
+@media(min-width:900px){.main{padding-top:calc(28px + env(safe-area-inset-top))}}
+.ai-mode .main{padding-top:calc(6px + env(safe-area-inset-top))}
+.ai-head{margin-top:calc(-6px - env(safe-area-inset-top));padding-top:calc(10px + env(safe-area-inset-top))}
+@media(min-width:900px){.ai-head{margin-top:calc(-28px - env(safe-area-inset-top));padding-top:calc(16px + env(safe-area-inset-top))}}
+.sheet{max-height:calc(94vh - env(safe-area-inset-top))}
+@media(max-width:560px){
+ .toprow{gap:6px}
+ .toprow>.icon-btn{width:40px;height:40px;border-radius:13px}
+ .monthnav{min-width:0}
+ .monthnav b{min-width:0;flex:1;font-size:14px;white-space:nowrap}
+ .monthnav .icon-btn{width:36px;height:40px}
+}
+@media(max-width:350px){.toprow>.icon-btn[data-action=toggle-theme]{display:none}}
+`;document.head.appendChild(st);})();
+viewHome=(orig=>function(){
+  return orig().replace(/Despesas e investimentos já passam das receitas do mês em <b>R\$\s0,00<\/b>/,state.tx.some(t=>monthOf(t.date)===state.month)?'Receitas e despesas empatadas neste mês':'Nenhum lançamento neste mês ainda');
+})(viewHome);
+
 boot();
 </script>
 </body>
