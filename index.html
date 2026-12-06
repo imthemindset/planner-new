@@ -257,7 +257,7 @@ pre.code{background:rgba(148,163,184,.15);border-radius:12px;padding:12px;font-s
 /* =====================================================================
    0. CONFIGURAÇÃO E CONSTANTES
    ===================================================================== */
-const APP_VERSION='2.2';
+const APP_VERSION='2.3';
 const FB_VER='10.12.0';
 const firebaseConfig={
   apiKey:"AIzaSyCdLPPg0DNm99j5sL02QGONqa_LQZ4Ns7M",
@@ -3362,6 +3362,602 @@ topbar=function(t,s,w=true){return _topbarE(t,s,w).replace(/<button class="icon-
 // Cor da barra do navegador acompanhando o novo fundo
 const _applyThemeE=applyTheme;
 applyTheme=function(){_applyThemeE();const mt=$('meta[name=theme-color]');if(mt)mt.content=isDark()?'#0b0b1f':'#f4f5fb';};
+/* =====================================================================
+   25. ASSISTENTE IA: escreva, fale ou mande foto/PDF e ele lança sozinho
+   - IA de verdade: Google Gemini com a chave do próprio usuário (grátis no AI Studio),
+     guardada só nas configurações da conta dele. Nada de chave no código.
+   - Sem chave (ou sem internet): modo básico com o interpretador local + OCR.
+   - Voz sem pedir permissão: no iPhone usa o ditado do teclado (🎤 do teclado);
+     no Android/computador usa o microfone do navegador (o Chrome lembra a permissão).
+   - Foto/PDF pelo seletor do sistema (câmera, fotos ou arquivos): não pede permissão.
+   ===================================================================== */
+ICONS.spark='<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 15.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z"/>';
+ICONS.cam='<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>';
+ICONS.mic='<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>';
+ICONS.send='<path d="M5 12h13M13 6l6 6-6 6"/>';
+ICONS.gear='<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>';
+ICONS.trash='<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>';
+ICONS.x='<path d="M6 6l12 12M18 6L6 18"/>';
+NAV.splice(1,0,{v:'ai',i:'spark',l:'Assistente IA'});
+// a barra de baixo do celular continua com Início, Lançamentos, Metas e Ajustes (o assistente fica no botão + e na tela inicial)
+buildShell=(orig=>function(){orig();const b=NAV.filter(n=>n.v!=='ai').map(n=>`<button class="nav-btn" data-view="${n.v}">${ico(n.i)}<span>${n.l}</span></button>`);$('#bottom').innerHTML=b[0]+b[1]+'<div></div>'+b[2]+b[3];})(buildShell);
+
+const AIC=()=>{if(!S().ai||typeof S().ai!=='object')S().ai={};return S().ai;};
+const GEM='https://generativelanguage.googleapis.com/v1beta';
+const AI={
+  key(){return String(AIC().key||'').trim();},
+  on(){return !!this.key();},
+  async pickModel(force){
+    const c=store.get('pf_ai_model','');if(c&&!force)return c;
+    let pick='';
+    const r=await fetch(GEM+'/models?pageSize=200',{headers:{'x-goog-api-key':this.key()}});
+    if(!r.ok){let m='';try{m=(await r.json()).error.message;}catch{}throw Object.assign(new Error(m||'http '+r.status),{status:r.status});}
+    const j=await r.json();
+    const ok=(j.models||[]).filter(m=>(m.supportedGenerationMethods||[]).includes('generateContent')).map(m=>String(m.name).replace(/^models\//,''));
+    const ver=n=>{const m=n.match(/^gemini-(\d+(?:\.\d+)?)-flash$/);return m?parseFloat(m[1]):-1;};
+    pick=ok.filter(n=>ver(n)>0).sort((a,b)=>ver(b)-ver(a))[0]
+      ||(ok.includes('gemini-flash-latest')?'gemini-flash-latest':'')
+      ||ok.find(n=>/^gemini-.*flash/.test(n)&&!/lite|live|tts|image|audio|embed|exp|preview/.test(n))
+      ||ok.find(n=>/^gemini-.*flash/.test(n)&&!/live|tts|image|audio|embed/.test(n))||'gemini-flash-latest';
+    store.set('pf_ai_model',pick);return pick;
+  },
+  async gen(parts,{sys,history=[],json=true,timeout=60000}={}){
+    let model=await this.pickModel();
+    const body={contents:[...history,{role:'user',parts}],generationConfig:{temperature:.1}};
+    if(json)body.generationConfig.responseMimeType='application/json';
+    if(sys)body.systemInstruction={parts:[{text:sys}]};
+    for(let a=0;a<2;a++){
+      const ctrl=new AbortController(),tm=setTimeout(()=>ctrl.abort(),timeout);let r;
+      try{r=await fetch(`${GEM}/models/${encodeURIComponent(model)}:generateContent`,{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':this.key()},body:JSON.stringify(body),signal:ctrl.signal});}
+      catch(e){throw Object.assign(new Error(e.name==='AbortError'?'timeout':'network'),{code:e.name==='AbortError'?'timeout':'network'});}
+      finally{clearTimeout(tm);}
+      if(r.status===404&&a===0){store.del('pf_ai_model');model=await this.pickModel(true);continue;}
+      if(!r.ok){let m='';try{m=(await r.json()).error.message;}catch{}throw Object.assign(new Error(m||'http '+r.status),{status:r.status});}
+      const j=await r.json(),c=(j.candidates||[])[0];
+      const txt=((c&&c.content&&c.content.parts)||[]).map(p=>p.text||'').join('');
+      if(!txt)throw Object.assign(new Error('vazio'),{code:'empty',block:j.promptFeedback&&j.promptFeedback.blockReason});
+      if(!json)return txt;
+      return looseJson(txt);
+    }
+  }
+};
+function looseJson(t){
+  t=String(t).replace(/```(?:json)?/gi,'').trim();
+  try{return JSON.parse(t);}catch{}
+  const a=t.indexOf('{'),b=t.lastIndexOf('}');
+  if(a>=0&&b>a){try{return JSON.parse(t.slice(a,b+1));}catch{}}
+  throw Object.assign(new Error('json'),{code:'json'});
+}
+function aiErrMsg(e){
+  const s=e&&e.status,m=String((e&&e.message)||'');
+  if(e&&(e.code==='network'||!navigator.onLine))return 'Sem conexão com a IA agora.';
+  if(e&&e.code==='timeout')return 'A IA demorou demais para responder.';
+  if(s===400&&/api key|API_KEY/i.test(m))return 'A chave da IA é inválida. Confira em ⚙️.';
+  if(s===400&&/location|region|country/i.test(m))return 'A IA do Google não está disponível para esta conta/região.';
+  if(s===401||s===403)return 'A chave da IA foi recusada (pode estar restrita ou desativada). Confira em ⚙️.';
+  if(s===429)return 'Limite gratuito da IA atingido por agora. Tente de novo em instantes.';
+  if(s>=500)return 'O serviço da IA está instável agora.';
+  if(e&&e.code==='json')return 'A IA respondeu num formato que não entendi.';
+  return 'Não consegui falar com a IA ('+(m||'erro')+').';
+}
+
+// ---------- contexto enviado para a IA (só números e textos curtos)
+function aiContext(){
+  const t=todayStr(),m=monthOf(t),cur=monthTx(m),s=sums(cur),ps=sums(monthTx(prevMonth(m)));
+  const f=n=>nf.format(n||0);
+  const cats=Object.entries(catTotals(cur,'expense')).sort((a,b)=>b[1]-a[1]).map(([c,v])=>`${c} ${f(v)}`).join('; ');
+  const pend=state.tx.filter(x=>x.status==='pending'&&x.type!=='income'&&x.date<=addDays(t,30)).sort((a,b)=>a.date.localeCompare(b.date)).slice(0,12).map(x=>`${x.date} ${x.description} ${f(x.amount)}`).join('; ');
+  const last=[...state.tx].sort((a,b)=>b.date.localeCompare(a.date)).slice(0,25).map(x=>`${x.date}|${x.type==='income'?'receita':x.type==='investment'?'investimento':'despesa'}|${x.description}|${x.category}|${f(x.amount)}${x.status==='pending'?'|pendente':''}`).join('\n');
+  const bud=Object.entries(S().budgets||{}).filter(([,v])=>v>0).map(([c,v])=>`${c} limite ${f(v)}`).join('; ');
+  const goals=state.goals.map(g=>`${g.name}: ${f(g.current)} de ${f(g.target)}`).join('; ');
+  return `RESUMO (mês ${monthLabel(m)}): receitas ${f(s.income)}, despesas ${f(s.expense)}, investido ${f(s.investment)}, saldo ${f(s.income-s.expense-s.investment)}, a pagar ${f(s.pendingOut)}.
+Mês anterior: receitas ${f(ps.income)}, despesas ${f(ps.expense)}.
+Despesas por categoria no mês: ${cats||'nenhuma'}.
+Contas pendentes (próximos 30 dias): ${pend||'nenhuma'}.
+Orçamentos: ${bud||'nenhum'}. Metas: ${goals||'nenhuma'}.
+Últimos lançamentos (data|tipo|descrição|categoria|valor):
+${last||'nenhum'}`;
+}
+function aiSys(){
+  const t=todayStr(),wd=parseYMD(t).toLocaleDateString('pt-BR',{weekday:'long'});
+  const cats=['expense','income','investment'].map(k=>`${k}: ${activeCats(k).join(', ')}`).join('\n');
+  const accs=[...S().accounts.map(a=>a.name+' (conta)'),...S().cards.map(c=>c.name+' (cartão de crédito)')].join(', ');
+  return `Você é o assistente financeiro do app Plann-C, de finanças pessoais, em português do Brasil. Hoje é ${wd}, ${t}. Moeda: real (R$).
+Sua tarefa: transformar o que o usuário escreve, dita (a transcrição pode ter erros) ou envia em foto/PDF (nota fiscal, cupom, comprovante de Pix/cartão/transferência, conta de água, luz, internet, celular ou gás, boleto, fatura, extrato, recibo) em lançamentos; ou responder perguntas sobre as finanças dele usando o RESUMO.
+Responda SOMENTE com JSON: {"reply":"texto","items":[...]}
+Cada item: {"type":"expense|income|investment","amount":número (valor TOTAL; em parcelado, o total da compra),"description":"curta, ex.: Mercado Assaí","category":"uma das categorias exatas do tipo","date":"AAAA-MM-DD","payment":"Pix|Dinheiro|Débito|Crédito|Boleto|Transferência|Outro|","status":"paid|pending|","installments":inteiro >= 1,"recurrence":null ou {"freq":"monthly|weekly|yearly","count":inteiro},"account":"nome exato de conta/cartão ou vazio","tags":[],"note":""}
+Regras:
+- Um item para cada gasto, receita ou aplicação citada ("50 no mercado e 20 de uber" = 2 itens).
+- Datas: hoje, ontem, anteontem, dias da semana (o mais recente que já passou), "dia 5" (deste mês; se ainda não chegou e for algo já pago, use o mês anterior). Sem data = hoje.
+- recebi, salário, pix recebido, vendi, reembolso = income. apliquei, investi, guardei, reserva, CDB, tesouro, ações = investment. O resto = expense.
+- Parcelado: "3x de 100" = amount 300 e installments 3; "1.200 em 10x" = amount 1200 e installments 10; sem forma dita, payment Crédito.
+- Conta ou boleto a pagar: date = vencimento, status pending. Comprovante de algo já pago: status paid e data do pagamento. Gasto comum já feito: status paid.
+- Nota/cupom: amount = total pago (não subtotal nem troco); description = nome curto do estabelecimento; payment pela forma de pagamento impressa.
+- "todo mês"/"mensal" = recurrence monthly com count 12 (ou o número dito). Parcelado não tem recurrence.
+- Se o valor não estiver claro, NÃO crie o item; pergunte no reply.
+- Categoria: a mais adequada da lista do tipo; se nenhuma servir, "Outros".
+- reply: 1 ou 2 frases, simpático e direto. Se criou itens, resuma o que entendeu. Se for pergunta, responda com números do RESUMO no formato R$ 1.234,56 e sem inventar.
+- Se a imagem não for um documento financeiro, items = [] e explique.
+Categorias por tipo:
+${cats}
+Contas e cartões do usuário: ${accs||'nenhum'}
+${aiContext()}`;
+}
+const DOC_PROMPT='Leia este documento brasileiro (nota ou cupom fiscal, comprovante de Pix, conta de água, luz, internet, celular ou gás, ou boleto) e responda SOMENTE com JSON: {"kind":"receipt" ou "bill","amount":número ou null,"date":"AAAA-MM-DD" (em conta ou boleto use o VENCIMENTO; em comprovante a data da compra/pagamento) ou null,"merchant":"estabelecimento, empresa ou favorecido, curto","payment":"Pix|Dinheiro|Débito|Crédito|Boleto|Transferência|Outro|","type":"expense" ou "income","category":"Moradia|Alimentação|Transporte|Saúde|Lazer|Educação|Cartão de Crédito|Outros","service":"luz|agua|gas|internet|celular|" ,"reference":"mês de referência ou vazio","barcode":"linha digitável ou vazio"}';
+
+// ---------- normalização
+function aiItem(o,src){
+  if(!o||typeof o!=='object')return null;
+  const type=['income','expense','investment'].includes(o.type)?o.type:'expense';
+  let amount=typeof o.amount==='string'?parseMoney(o.amount):Number(o.amount);
+  if(!(amount>0)||amount>1e8)return null;
+  const today=todayStr();
+  let date=/^\d{4}-\d{2}-\d{2}$/.test(String(o.date||''))?o.date:today;
+  if(date<addYears(today,-5)||date>addYears(today,5))date=today;
+  const desc=String(o.description||'').trim().slice(0,80);
+  let cat=activeCats(type).includes(o.category)?o.category:(suggestCategory(desc,type)||'');
+  if(!activeCats(type).includes(cat))cat=activeCats(type).includes('Outros')?'Outros':activeCats(type)[0];
+  const acc=o.account?[...S().accounts,...S().cards].find(a=>norm(a.name)===norm(o.account)):null;
+  const inst=intVal(o.installments,1,48,1);
+  const rec=o.recurrence&&['monthly','weekly','yearly'].includes(o.recurrence.freq)?{freq:o.recurrence.freq,count:intVal(o.recurrence.count,2,60,12)}:null;
+  return {type,amount:round2(amount),description:desc||cat,category:cat,sug:suggestCategory(desc,type)||cat,date,payment:PAYS.includes(o.payment)?o.payment:'',
+    status:['paid','pending'].includes(o.status)?o.status:'',installments:inst,recurrence:inst>1?null:rec,accountId:acc?acc.id:'',
+    tags:Array.isArray(o.tags)?o.tags.map(x=>String(x).toLowerCase().replace(/^#/,'').trim()).filter(Boolean).slice(0,8):[],note:String(o.note||'').slice(0,300),src};
+}
+function fromDraft(d,src){
+  if(!d||!(d.amount>0))return null;
+  return {type:d.type,amount:round2(d.amount),description:d.description||d.category,category:d.category,sug:d.sug,date:d.date,payment:d.payment||'',status:d.status||'',installments:1,recurrence:null,accountId:'',tags:d.tags||[],note:d.note||'',photo:d.photo||'',src};
+}
+function localAnswer(q){
+  const n=norm(q);if(!/(quanto|qual|saldo|total|resumo|maior|sobrou|sobra)/.test(n))return null;
+  const m=monthOf(todayStr()),s=sums(monthTx(m)),top=Object.entries(catTotals(monthTx(m),'expense')).sort((a,b)=>b[1]-a[1])[0];
+  const f=v=>state.privacy?'R$ '+MASK:nf.format(v);
+  return `Em ${monthLabel(m)}: receitas ${f(s.income)}, despesas ${f(s.expense)}, investido ${f(s.investment)} e saldo ${f(s.income-s.expense-s.investment)}.${top?` Maior gasto: ${top[0]} (${f(top[1])}).`:''}${s.pendingOut?` Ainda a pagar: ${f(s.pendingOut)}.`:''}`;
+}
+
+// ---------- estado da conversa
+const AIS={msgs:store.get('pf_ai_chat',[]),draft:'',files:[],rec:null,listening:false};
+if(!Array.isArray(AIS.msgs))AIS.msgs=[];
+AIS.msgs.forEach(m=>{m.busy=null;});
+function aiPersist(){
+  const keep=AIS.msgs.slice(-40).map(m=>({...m,thumbs:[],busy:null,items:(m.items||[]).map(i=>({...i,photo:''}))}));
+  store.set('pf_ai_chat',keep);
+}
+
+// ---------- leitura de arquivos (foto ou PDF)
+async function aiPrepFile(file,password){
+  if(isPdfFile(file)){
+    const lib=await ensurePdf();
+    const pdf=await lib.getDocument({data:new Uint8Array(await file.arrayBuffer()),password}).promise;
+    let text='';try{text=await pdfTextOf(pdf,3);}catch(e){console.warn(e);}
+    let canvas=null;try{canvas=await pdfRender(pdf,1,1600);}catch(e){console.warn(e);}
+    return {pdf:true,name:file.name,text,canvas,photo:canvas?downscale(canvas,1000,.62):''};
+  }
+  const big=await compress(file,1600,.85);
+  return {pdf:false,name:file.name,text:'',canvas:big.canvas,photo:downscale(big.canvas,1000,.62)};
+}
+async function aiLocalDoc(p){
+  if(p.pdf&&p.text.replace(/\s/g,'').length>=40){const r=parseReceipt(p.text);return {item:fromDraft(mkDraft(r,p.photo,null),'pdf'),reason:r.amount?null:'noamount'};}
+  if(!p.canvas)return {item:null,reason:'ocr'};
+  const {result,reason}=await _readReceiptOCR({canvas:p.canvas},()=>{});
+  return {item:fromDraft(mkDraft(result,p.photo,reason),'ocr'),reason};
+}
+
+// ---------- processamento de uma mensagem
+async function aiProcess(text,files,am){
+  const preps=[];
+  for(const f of files){
+    am.busy=isPdfFile(f.file)?'Abrindo o PDF…':'Preparando a imagem…';aiPaint();
+    try{preps.push(await aiPrepFile(f.file,f.password));}
+    catch(e){
+      if(e&&e.name==='PasswordException'){am.pdfPass={name:f.file.name,wrong:!!f.password};AIS.pendingPdf=f.file;am.text=`O PDF “${f.file.name}” tem senha${f.password?' e a senha não confere':''}. Digite a senha abaixo (muitas contas usam os primeiros dígitos do CPF).`;continue;}
+      console.warn(e);am.text=(am.text?am.text+' ':'')+`Não consegui abrir “${f.file.name}”.`;
+    }
+  }
+  if(!text&&!preps.length)return;
+  if(AI.on()&&navigator.onLine){
+    try{
+      am.busy=preps.length?'Lendo o documento com IA…':'Entendendo…';aiPaint();
+      const parts=[];
+      preps.forEach((p,i)=>{
+        if(p.pdf&&p.text.replace(/\s/g,'').length>=40)parts.push({text:`Documento ${i+1} (PDF “${p.name}”), texto extraído:\n${p.text.slice(0,15000)}`});
+        else if(p.canvas)parts.push({inline_data:{mime_type:'image/jpeg',data:p.canvas.toDataURL('image/jpeg',.82).split(',')[1]}});
+      });
+      parts.push({text:text||(preps.length>1?'Lance os documentos enviados.':'Lance o documento enviado.')});
+      const hist=[];
+      AIS.msgs.slice(0,-2).slice(-6).forEach(m=>{const t=m.role==='user'?m.text:m.text;if(t)hist.push({role:m.role==='user'?'user':'model',parts:[{text:t.slice(0,600)}]});});
+      while(hist.length&&hist[0].role!=='user')hist.shift();
+      for(let k=hist.length-1;k>0;k--)if(hist[k].role===hist[k-1].role){hist[k-1].parts[0].text+='\n'+hist[k].parts[0].text;hist.splice(k,1);}
+      if(hist.length&&hist[hist.length-1].role==='user')hist.pop();
+      const res=await AI.gen(parts,{sys:aiSys(),history:hist});
+      const items=(Array.isArray(res.items)?res.items:[]).map(o=>aiItem(o,'ia')).filter(Boolean);
+      if(items.length===1&&preps.length===1&&preps[0].photo)items[0].photo=preps[0].photo;
+      am.items=items;am.text=String(res.reply||'').trim()||(items.length?`Anotei ${items.length} lançamento${items.length>1?'s':''}.`:'Não encontrei nenhum valor para lançar.');
+      am.src='ia';return;
+    }catch(e){console.warn('IA',e);am.note=aiErrMsg(e)+' Usei o modo básico.';}
+  }
+  // modo básico (sem IA ou se ela falhar)
+  am.src='local';const items=[];let reasons=[];
+  for(const p of preps){am.busy='Lendo o documento (OCR)…';aiPaint();const r=await aiLocalDoc(p);if(r.item)items.push(r.item);else reasons.push(r.reason);}
+  if(text&&!preps.length){
+    let v=[];try{v=parseVoice(text)||[];}catch(e){console.warn(e);}
+    v.forEach(it=>{if(it&&it.amount>0)items.push({...it,installments:it.installments||1,src:'texto'});});
+    if(!items.length){const a=localAnswer(text);if(a){am.text=a;return;}}
+  }
+  am.items=items;
+  if(items.length)am.text=preps.length?'Li o documento. Confira os dados e toque em Lançar.':`Entendi ${items.length>1?items.length+' lançamentos':'1 lançamento'}.`;
+  else am.text=preps.length?(reasons.includes('offline')?'Sem internet para carregar o leitor de fotos. Tente de novo quando estiver online.':'Não consegui ler um valor nesse documento. Tente uma foto mais nítida, bem de frente, ou escreva o valor.'):'Não encontrei um valor. Tente algo como “gastei 45 no mercado” ou “recebi 1.500 de salário”.';
+}
+
+// ---------- salvar
+async function aiSaveItems(list){ // list: [{m,i}]
+  const today=todayStr(),rows=[],map=[];
+  list.forEach(({m,i})=>{
+    const it=AIS.msgs[m].items[i];if(!it||it.state==='saved')return;
+    const st=it.status||(it.date>today?'pending':'paid');
+    const base={userId:state.user.uid,date:it.date,type:it.type,category:it.category,amount:it.amount,description:it.description||it.category,status:st,payment:it.payment||undefined,accountId:it.accountId||undefined,tags:it.tags||[],note:it.note||undefined,via:'ia',createdAt:new Date().toISOString()};
+    const mine=[];
+    if(it.installments>1){
+      const n=it.installments,gid=uid(),per=Math.floor(it.amount/n*100)/100;
+      for(let k=0;k<n;k++){const d=addMonths(it.date,k),a=k===n-1?round2(it.amount-per*(n-1)):per;mine.push({...base,date:d,amount:a,description:`${base.description} (${k+1}/${n})`,status:(st==='pending'||d>today)?'pending':'paid',groupId:gid,installment:{n:k+1,of:n}});}
+    }else if(it.recurrence&&it.recurrence.count>1){
+      const {freq,count}=it.recurrence,gid=uid();
+      for(let k=0;k<count;k++){const d=freq==='weekly'?addDays(it.date,7*k):freq==='yearly'?addYears(it.date,k):addMonths(it.date,k);mine.push({...base,date:d,status:(st==='pending'||d>today)?'pending':'paid',groupId:gid,recurrence:{freq,n:k+1,of:count}});}
+    }else mine.push(base);
+    map.push({m,i,from:rows.length,n:mine.length});rows.push(...mine);
+    if(it.edited&&it.sug&&it.sug!==it.category&&it.description)learnRule(it.description,it.category,it.type);
+  });
+  if(!rows.length)return 0;
+  let created=[];
+  if(!await safe(async()=>{created=await DB.addTx(rows);}))return 0;
+  for(const x of map){
+    const it=AIS.msgs[x.m].items[x.i];it.state='saved';it.ids=created.slice(x.from,x.from+x.n).map(c=>c.id);
+    if(it.photo&&x.n===1){try{await RC.save(it.ids[0],it.photo);await DB.updTx(it.ids[0],{hasReceipt:true});it.att=true;}catch(e){console.warn(e);}}
+  }
+  hooks.afterSave.forEach(f=>{try{f(rows);}catch(e){console.error(e);}});
+  aiPersist();return map.length;
+}
+async function aiUndo(m,i){
+  const it=AIS.msgs[m]&&AIS.msgs[m].items[i];if(!it||!it.ids)return;
+  if(!await safe(async()=>{await DB.delTx(it.ids);if(it.att)for(const id of it.ids)try{await RC.del(id);}catch{}}))return;
+  it.state='draft';it.ids=null;it.att=false;aiPersist();aiPaint();toast('Lançamento desfeito.');
+}
+
+// ---------- tela
+const T_LBL={income:'Receita',expense:'Despesa',investment:'Investimento'};
+function aiItemHtml(it,m,i){
+  const [ic,col]=catInfo(it.type,it.category),sign=it.type==='income'?'+':it.type==='expense'?'−':'';
+  const st=it.status||(it.date>todayStr()?'pending':'paid');
+  const meta=[T_LBL[it.type],it.category,dateSpoken(it.date),it.payment,it.accountId?accName(it.accountId):'',it.installments>1?`${it.installments}x de ${brl(it.amount/it.installments)}`:'',it.recurrence?({monthly:'todo mês',weekly:'toda semana',yearly:'todo ano'}[it.recurrence.freq]+` · ${it.recurrence.count}x`):'',st==='pending'?'pendente':''].filter(Boolean).join(' · ');
+  const acts=it.state==='saved'?`<span class="ai-ok">✓ Lançado${it.att?' 📎':''}</span><button class="ai-lnk" data-action="ai-undo" data-m="${m}" data-i="${i}">Desfazer</button>${it.ids&&it.ids.length===1?`<button class="ai-lnk" data-action="ai-open" data-id="${esc(it.ids[0])}">Abrir</button>`:''}`
+    :it.state==='discarded'?`<span class="muted small">Descartado</span><button class="ai-lnk" data-action="ai-restore" data-m="${m}" data-i="${i}">Recuperar</button>`
+    :`<button class="btn primary sm" data-action="ai-save" data-m="${m}" data-i="${i}">✓ Lançar</button><button class="btn ghost sm" data-action="ai-edit" data-m="${m}" data-i="${i}">Editar</button><button class="ai-x" data-action="ai-discard" data-m="${m}" data-i="${i}" aria-label="Descartar">${ico('x')}</button>`;
+  return `<div class="ai-item ${it.state||'draft'}"><div class="ai-row"><div class="ico" style="background:${col}22;color:${col}">${ic}</div><div class="mid"><div class="t">${esc(it.description)}</div><div class="s">${esc(meta)}</div></div><div class="amt ${it.type}">${sign} ${brl(it.amount)}</div></div><div class="ai-acts">${acts}</div></div>`;
+}
+function aiMsgHtml(msg,m){
+  if(msg.role==='user')return `<div class="ai-msg me">${(msg.thumbs||[]).map(t=>`<img class="ai-thumb" src="${esc(t)}" alt="Anexo">`).join('')}${(msg.fileNames||[]).map(n=>`<div class="ai-file">📄 ${esc(n)}</div>`).join('')}${msg.text?`<div class="ai-bub">${esc(msg.text)}</div>`:''}</div>`;
+  const drafts=(msg.items||[]).map((it,i)=>[it,i]).filter(([it])=>!it.state||it.state==='draft');
+  return `<div class="ai-msg bot"><div class="ai-av" aria-hidden="true">${ico('spark')}</div><div class="ai-col">
+    ${msg.busy?`<div class="ai-bub typing"><span></span><span></span><span></span><em>${esc(msg.busy)}</em></div>`:''}
+    ${msg.text?`<div class="ai-bub">${esc(msg.text)}</div>`:''}
+    ${msg.note?`<div class="ai-note">${esc(msg.note)}</div>`:''}
+    ${msg.pdfPass?`<div class="ai-pass"><input id="ai-pdfpass" class="input" type="password" placeholder="Senha do PDF" autocomplete="off"><button class="btn primary sm" data-action="ai-pdfpass" data-m="${m}">Abrir</button></div>`:''}
+    ${(msg.items||[]).map((it,i)=>aiItemHtml(it,m,i)).join('')}
+    ${drafts.length>1?`<button class="btn primary block sm" data-action="ai-saveall" data-m="${m}">✓ Lançar todos (${drafts.length})</button>`:''}
+  </div></div>`;
+}
+const AI_SUGS=['Gastei 32 de Uber hoje','Almocei 45 no débito','Recebi 1.500 de um freela','Paguei a luz de 210 no Pix','Celular de 2.400 em 10x no crédito','Netflix 55,90 todo mês','Quanto gastei este mês?'];
+function aiWelcome(){
+  const on=AI.on();
+  return `<div class="ai-hello"><div class="ai-orb">${ico('spark')}</div><h2>Oi${firstName()?', '+esc(firstName()):''}! O que entrou ou saiu?</h2>
+   <p class="muted">Escreva, dite ou mande foto/PDF de nota, comprovante, conta ou boleto. Eu entendo e lanço pra você.</p>
+   <div class="ai-sugs">${AI_SUGS.map(s=>`<button class="chip" data-action="ai-sug" data-t="${esc(s)}">${esc(s)}</button>`).join('')}</div>
+   ${on?'':`<button class="ai-setup-card" data-action="ai-setup"><b>✨ Ligue a IA completa (grátis)</b><span>Sem ela eu funciono no modo básico: frases simples e leitura de fotos por OCR. Com ela entendo qualquer frase, notas, contas e PDFs e respondo perguntas.</span></button>`}
+  </div>`;
+}
+function aiLogHtml(){return AIS.msgs.length?AIS.msgs.map(aiMsgHtml).join(''):aiWelcome();}
+function aiFilesHtml(){return AIS.files.map((f,i)=>`<div class="ai-chipf">${f.thumb?`<img src="${esc(f.thumb)}" alt="">`:'📄'}<span>${esc(f.file.name||'arquivo')}</span><button data-action="ai-unfile" data-i="${i}" aria-label="Remover anexo">${ico('x')}</button></div>`).join('');}
+function micMode(){
+  const SRx=window.SpeechRecognition||window.webkitSpeechRecognition,m=AIC().voice||'auto';
+  if(!SRx)return 'kbd';
+  if(m==='kbd'||m==='app')return m;
+  return IS_IOS?'kbd':'app';
+}
+extraViews.ai=()=>{
+  const on=AI.on();
+  return `<div class="ai-wrap">
+   <header class="ai-head"><button class="icon-btn ai-back" data-view="home" aria-label="Voltar">${ico('chevL')}</button>
+    <div class="ai-ttl"><h1>Assistente</h1><p><i class="ai-dot ${on?'on':''}"></i>${on?'IA conectada':'Modo básico'}</p></div>
+    ${AIS.msgs.length?`<button class="icon-btn" data-action="ai-clear" aria-label="Limpar conversa">${ico('trash')}</button>`:''}
+    <button class="icon-btn" data-action="ai-setup" aria-label="Configurar a IA">${ico('gear')}</button></header>
+   ${banner()}
+   <div id="ai-log" class="ai-log" aria-live="polite">${aiLogHtml()}</div>
+   <div class="ai-composer">
+    <div id="ai-files" class="ai-files">${aiFilesHtml()}</div>
+    <div class="ai-bar">
+     <label class="ai-tool" for="ai-file" aria-label="Enviar foto ou PDF" title="Foto ou PDF">${ico('cam')}</label>
+     <input id="ai-file" type="file" accept="image/*,application/pdf,.pdf" multiple class="hidden">
+     <textarea id="ai-in" rows="1" placeholder="O que gastou ou recebeu?" enterkeyhint="send" autocomplete="off" aria-label="Mensagem para o assistente">${esc(AIS.draft)}</textarea>
+     <button class="ai-tool ai-mic ${AIS.listening?'rec':''}" data-action="ai-mic" aria-label="Falar" title="Falar">${ico('mic')}</button>
+     <button class="ai-send" data-action="ai-send" aria-label="Enviar">${ico('send')}</button>
+    </div>
+    <p id="ai-hint" class="ai-hint">${micMode()==='kbd'?'🎤 Para falar, use o microfone do teclado: não pede permissão.':''}</p>
+   </div></div>`;
+};
+function aiScroll(){requestAnimationFrame(()=>{window.scrollTo({top:document.documentElement.scrollHeight,behavior:'smooth'});});}
+function aiPaint(){
+  const log=elx('ai-log');if(!log||state.view!=='ai')return;
+  log.innerHTML=aiLogHtml();const f=elx('ai-files');if(f)f.innerHTML=aiFilesHtml();aiScroll();
+}
+function aiGrow(){const t=elx('ai-in');if(!t)return;t.style.height='auto';t.style.height=Math.min(160,t.scrollHeight)+'px';}
+function aiHint(h){const e=elx('ai-hint');if(e)e.innerHTML=h;}
+
+// ---------- enviar
+async function aiSend(extra){
+  if(AIS.sending)return;
+  const ta=elx('ai-in'),text=String(extra!=null?extra:(ta?ta.value:AIS.draft)).trim(),files=AIS.files.splice(0);
+  if(!text&&!files.length){if(ta)ta.focus();return;}
+  if(AIS.listening&&AIS.rec)try{AIS.rec.abort();}catch{}
+  AIS.draft='';if(ta){ta.value='';aiGrow();}aiHint('');
+  const um={role:'user',text,thumbs:files.map(f=>f.thumb).filter(Boolean),fileNames:files.filter(f=>!f.thumb).map(f=>f.file.name||'arquivo')};
+  const am={role:'ai',busy:'Entendendo…',items:[]};
+  AIS.msgs.push(um,am);AIS.sending=true;aiPaint();
+  try{await aiProcess(text,files,am);}
+  catch(e){console.error(e);am.text='Algo deu errado ao processar. Tente de novo.';}
+  am.busy=null;AIS.sending=false;
+  if(!am.text&&!am.items.length)am.text='Não entendi. Pode escrever de outro jeito?';
+  const m=AIS.msgs.length-1;
+  const auto=AIC().auto!==false&&am.items.length&&!(am.src==='local'&&files.length); // leitura por OCR sempre pede confirmação
+  if(auto){
+    const n=await aiSaveItems(am.items.map((_,i)=>({m,i})));
+    if(n){render();toast(`${n} lançamento${n>1?'s':''} feito${n>1?'s':''} ✓`);}
+  }
+  aiPersist();aiPaint();
+}
+function aiAddFiles(list){
+  [...list].slice(0,6).forEach(file=>{
+    const f={file,thumb:''};AIS.files.push(f);
+    if(/^image\//.test(file.type||'')){const r=new FileReader();r.onload=()=>{f.thumb=String(r.result);const el=elx('ai-files');if(el)el.innerHTML=aiFilesHtml();};r.readAsDataURL(file);}
+  });
+  const el=elx('ai-files');if(el)el.innerHTML=aiFilesHtml();
+  const ta=elx('ai-in');if(ta&&!ta.value)aiHint('Pode enviar assim ou escrever algo junto (ex.: “paguei no Pix”).');
+}
+
+// ---------- voz
+function aiMic(){
+  const ta=elx('ai-in');
+  if(AIS.listening&&AIS.rec){try{AIS.rec.stop();}catch{}return;}
+  if(micMode()==='kbd'){
+    if(ta){ta.focus();}
+    aiHint(IS_IOS?'🎤 Toque no <b>microfone do teclado</b> (canto de baixo) e fale. Depois toque na seta para enviar.':'🎤 Use o microfone do teclado para ditar e depois toque na seta para enviar.');
+    return;
+  }
+  const SRx=window.SpeechRecognition||window.webkitSpeechRecognition;
+  const rec=new SRx();rec.lang=(S().media&&S().media.voiceLang)||'pt-BR';rec.interimResults=true;rec.continuous=false;rec.maxAlternatives=1;
+  const base=ta&&ta.value?ta.value.trim()+' ':'';let finalT='';
+  rec.onresult=e=>{let it='';for(let i=e.resultIndex;i<e.results.length;i++){const r=e.results[i];if(r.isFinal)finalT+=r[0].transcript;else it+=r[0].transcript;}if(ta){ta.value=base+finalT+it;AIS.draft=ta.value;aiGrow();}};
+  rec.onerror=e=>{
+    AIS.listening=false;paintMicBtn();
+    if(e.error==='not-allowed'||e.error==='service-not-allowed'){
+      aiHint(`O navegador bloqueou o microfone. Sem problema: use o <b>🎤 do teclado</b>, que não pede permissão. ${IS_IOS?'Para liberar o do app: aA na barra do Safari › Ajustes do Site › Microfone › Permitir.':'Para liberar: cadeado ao lado do endereço › Permissões › Microfone › Permitir.'}`);
+      AIC().voice='kbd';saveSettings(false);ta&&ta.focus();
+    }else if(e.error==='no-speech')aiHint('Não ouvi nada. Toque no microfone e fale de novo.');
+    else if(e.error!=='aborted')aiHint('O reconhecimento de voz falhou. Tente de novo ou use o 🎤 do teclado.');
+  };
+  rec.onend=()=>{const was=AIS.listening;AIS.listening=false;AIS.rec=null;paintMicBtn();if(was&&ta&&ta.value.trim()&&finalT.trim()){aiHint('');aiSend();}};
+  try{rec.start();AIS.rec=rec;AIS.listening=true;paintMicBtn();aiHint('🔴 Ouvindo… fale e pare. Eu envio sozinho.');}
+  catch(e){console.warn(e);AIS.listening=false;paintMicBtn();aiHint('Não consegui ligar o microfone. Use o 🎤 do teclado.');}
+}
+function paintMicBtn(){const b=$('.ai-mic');if(b)b.classList.toggle('rec',!!AIS.listening);}
+
+// ---------- editar um item antes de lançar
+let aiEd=null;
+function aiEdit(m,i){
+  const it=AIS.msgs[m]&&AIS.msgs[m].items[i];if(!it)return;aiEd={m,i};
+  const accs=[...S().accounts,...S().cards];
+  openSheet(`<h3>Editar antes de lançar</h3>
+   <div class="field"><label for="ae-type">Tipo</label><select id="ae-type" class="select">${[['expense','Despesa'],['income','Receita'],['investment','Investimento']].map(([v,l])=>`<option value="${v}" ${it.type===v?'selected':''}>${l}</option>`).join('')}</select></div>
+   <div class="field"><label for="ae-amount">${it.installments>1?'Valor total':'Valor'}</label><input id="ae-amount" class="input big-in" inputmode="decimal" value="${String(it.amount).replace('.',',')}"></div>
+   <div class="field"><label for="ae-desc">Descrição</label><input id="ae-desc" class="input" value="${esc(it.description)}"></div>
+   <div class="two"><div class="field"><label for="ae-cat">Categoria</label><select id="ae-cat" class="select">${catOpts(it.type,it.category)}</select></div>
+   <div class="field"><label for="ae-date">Data</label><input id="ae-date" class="input" type="date" value="${esc(it.date)}"></div></div>
+   <div class="two"><div class="field"><label for="ae-pay">Pagamento</label><select id="ae-pay" class="select">${PAYS.map(p=>`<option value="${p}" ${it.payment===p?'selected':''}>${p||'—'}</option>`).join('')}</select></div>
+   <div class="field"><label for="ae-status">Situação</label><select id="ae-status" class="select"><option value="" ${!it.status?'selected':''}>Pela data</option><option value="paid" ${it.status==='paid'?'selected':''}>Paga</option><option value="pending" ${it.status==='pending'?'selected':''}>Pendente</option></select></div></div>
+   <div class="two"><div class="field"><label for="ae-inst">Parcelas</label><input id="ae-inst" class="input" type="number" min="1" max="48" value="${it.installments||1}"></div>
+   ${accs.length?`<div class="field"><label for="ae-acc">Conta / cartão</label><select id="ae-acc" class="select"><option value="">—</option>${accs.map(a=>`<option value="${esc(a.id)}" ${it.accountId===a.id?'selected':''}>${a.limit!=null?'💳':'🏦'} ${esc(a.name)}</option>`).join('')}</select></div>`:'<div></div>'}</div>
+   <p id="ae-err" class="err" role="alert"></p>
+   <div class="two"><button class="btn ghost" data-action="ai-edit-apply">Salvar edição</button><button class="btn primary" data-action="ai-edit-apply" data-go="1">✓ Lançar</button></div>`);
+}
+function aiEditApply(go){
+  if(!aiEd)return;const it=AIS.msgs[aiEd.m].items[aiEd.i],g=id=>elx(id);
+  const amount=parseMoney(g('ae-amount').value);
+  if(!(amount>0)){g('ae-err').textContent='Informe um valor maior que zero.';return;}
+  if(!g('ae-date').value){g('ae-err').textContent='Informe a data.';return;}
+  Object.assign(it,{type:g('ae-type').value,amount:round2(amount),description:g('ae-desc').value.trim()||g('ae-cat').value,category:g('ae-cat').value,date:g('ae-date').value,payment:g('ae-pay').value,status:g('ae-status').value,installments:intVal(g('ae-inst').value,1,48,1),accountId:g('ae-acc')?g('ae-acc').value:'',edited:true});
+  if(it.installments>1)it.recurrence=null;
+  const {m,i}=aiEd;aiEd=null;closeSheet();aiPersist();
+  if(go)aiSaveItems([{m,i}]).then(n=>{if(n){render();toast('Lançado ✓');}aiPaint();});else aiPaint();
+}
+
+// ---------- configuração da IA
+function aiSetup(){
+  const k=AI.key(),model=store.get('pf_ai_model','');
+  openSheet(`<h3>✨ Inteligência artificial</h3>
+   <div class="ai-status ${k?'on':''}">${k?`<b>IA conectada</b><span>Google Gemini${model?' · '+esc(model):''} · chave terminando em …${esc(k.slice(-4))}</span>`:`<b>Modo básico</b><span>Funciona sem internet para frases simples e lê fotos por OCR. Ligue a IA para entender tudo.</span>`}</div>
+   ${k?'':`<ol class="ai-steps"><li>Abra o <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a> e entre com sua conta Google.</li><li>Toque em <b>Create API key / Criar chave de API</b>. É grátis.</li><li>Copie a chave, cole aqui e toque em <b>Conectar</b>.</li></ol>`}
+   <div class="field"><label for="ai-key">${k?'Trocar a chave':'Chave da API do Gemini'}</label><input id="ai-key" class="input" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="${k?'Cole uma nova chave para trocar':'Cole a chave aqui (começa com AIza…)'}"></div>
+   <p id="ai-kmsg" class="err" role="alert"></p>
+   <div class="two"><button class="btn primary" data-action="ai-key-save">${k?'Trocar e testar':'Conectar'}</button>${k?'<button class="btn ghost" data-action="ai-key-test">Testar</button>':'<span></span>'}</div>
+   <div class="card cardx" style="margin-top:14px;padding:6px 14px">
+    ${trow('Lançar automaticamente','Lança assim que entender. Você ainda pode desfazer ou editar na conversa. Desligado: confirma com 1 toque.','ai.auto',AIC().auto!==false)}
+    ${sel('Como falar','ai.voice',[['auto','Automático (recomendado)'],['kbd','Microfone do teclado (sem permissões)'],['app','Microfone do app']],AIC().voice||'auto')}
+    <p class="muted small" style="margin:-4px 0 10px">${IS_IOS?'No iPhone o automático usa o microfone do teclado, que nunca pede permissão.':'No Android e no computador o automático usa o microfone do app. O Chrome pede permissão só na primeira vez.'}</p>
+   </div>
+   <p class="muted small">🔒 A chave fica guardada só na sua conta (Firebase) e não aparece no código do site. O app conversa direto com o Google. No uso gratuito o Google pode usar o conteúdo enviado para melhorar os produtos dele; para evitar isso, ative o faturamento na conta do AI Studio (para uso pessoal, o custo costuma ser de centavos).</p>
+   ${k?'<button class="btn danger block" data-action="ai-key-del">Desconectar a IA</button>':''}`);
+}
+async function aiKeyTest(btn){
+  const msg=elx('ai-kmsg');const say=(t,ok)=>{if(msg){msg.textContent=t;msg.style.color=ok?'var(--income)':'';}};
+  btn&&(btn.disabled=true);say('Testando…',true);
+  try{
+    store.del('pf_ai_model');const model=await AI.pickModel(true);
+    const r=await AI.gen([{text:'Responda {"ok":true}'}],{timeout:30000});
+    if(!r||r.ok!==true)throw Object.assign(new Error('json'),{code:'json'});
+    say(`Tudo certo! Conectado ao ${model}. ✓`,true);setTimeout(()=>{closeSheet();render();},900);
+  }catch(e){console.warn(e);say(aiErrMsg(e));}
+  finally{btn&&(btn.disabled=false);}
+}
+Object.assign(actions,{
+  'fab-ai'(){toggleFab(false);state.view='ai';state.settingsPage=null;render();window.scrollTo(0,0);},
+  'ai-send'(){aiSend();},
+  'ai-sug'(el){const t=el.dataset.t;const ta=elx('ai-in');if(ta)ta.value='';aiSend(t);},
+  'ai-mic'(){aiMic();},
+  'ai-unfile'(el){AIS.files.splice(+el.dataset.i,1);const f=elx('ai-files');if(f)f.innerHTML=aiFilesHtml();},
+  async 'ai-save'(el){el.disabled=true;const n=await aiSaveItems([{m:+el.dataset.m,i:+el.dataset.i}]);if(n){render();toast('Lançado ✓');}aiPaint();},
+  async 'ai-saveall'(el){el.disabled=true;const m=+el.dataset.m;const its=AIS.msgs[m].items.map((it,i)=>({m,i})).filter(x=>{const s=AIS.msgs[m].items[x.i].state;return !s||s==='draft';});const n=await aiSaveItems(its);if(n){render();toast(`${n} lançamentos feitos ✓`);}aiPaint();},
+  'ai-undo'(el){aiUndo(+el.dataset.m,+el.dataset.i);},
+  'ai-open'(el){const t=byId(el.dataset.id);if(t)openTxForm({tx:t});else toast('Esse lançamento não existe mais.');},
+  'ai-discard'(el){const it=AIS.msgs[+el.dataset.m].items[+el.dataset.i];if(it){it.state='discarded';aiPersist();aiPaint();}},
+  'ai-restore'(el){const it=AIS.msgs[+el.dataset.m].items[+el.dataset.i];if(it){it.state='draft';aiPersist();aiPaint();}},
+  'ai-edit'(el){aiEdit(+el.dataset.m,+el.dataset.i);},
+  'ai-edit-apply'(el){aiEditApply(!!el.dataset.go);},
+  async 'ai-clear'(){if(await confirmSheet('Limpar conversa','Os lançamentos já feitos continuam salvos. Só a conversa é apagada.','Limpar')){AIS.msgs=[];aiPersist();render();}},
+  'ai-setup'(){aiSetup();},
+  async 'ai-key-save'(el){
+    const v=(elx('ai-key')||{}).value||'';const key=v.trim().replace(/\s+/g,'');
+    if(!key){const m=elx('ai-kmsg');if(m)m.textContent='Cole a chave antes de conectar.';return;}
+    if(key.length<20){const m=elx('ai-kmsg');if(m)m.textContent='Essa chave parece incompleta. Copie de novo do AI Studio.';return;}
+    const old=AIC().key;AIC().key=key;
+    await aiKeyTest(el);
+    const m=elx('ai-kmsg');
+    if(m&&!/Tudo certo/.test(m.textContent)){if(old)AIC().key=old;else delete AIC().key;return;}
+    saveSettings(false);
+  },
+  'ai-key-test'(el){aiKeyTest(el);},
+  async 'ai-key-del'(){if(await confirmSheet('Desconectar a IA','O assistente volta ao modo básico. Você pode conectar de novo quando quiser.','Desconectar',true)){delete AIC().key;store.del('pf_ai_model');saveSettings(false);render();toast('IA desconectada.');}},
+  'ai-pdfpass'(el){
+    const pw=(elx('ai-pdfpass')||{}).value||'';const file=AIS.pendingPdf;if(!pw||!file)return;
+    const msg=AIS.msgs[+el.dataset.m];if(msg)msg.pdfPass=null;AIS.pendingPdf=null;
+    AIS.files=[{file,thumb:'',password:pw}];aiSend('');
+  }
+});
+fieldHandlers.push((e,t)=>{
+  if(t.id==='ai-in'&&e.type==='input'){AIS.draft=t.value;aiGrow();}
+  else if(t.id==='ai-file'&&e.type==='change'&&t.files&&t.files.length){aiAddFiles(t.files);t.value='';}
+  else if(t.id==='ae-type'&&e.type==='change'){const c=elx('ae-cat');if(c)c.innerHTML=catOpts(t.value,'');}
+});
+document.addEventListener('keydown',e=>{
+  if(e.target&&e.target.id==='ai-in'&&e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();aiSend();}
+  if(e.target&&e.target.id==='ai-pdfpass'&&e.key==='Enter'){e.preventDefault();const b=$('[data-action=ai-pdfpass]');if(b)b.click();}
+});
+document.addEventListener('paste',e=>{
+  if(state.view!=='ai')return;const fs=[...(e.clipboardData&&e.clipboardData.files||[])].filter(f=>/^image\//.test(f.type)||isPdfFile(f));
+  if(fs.length){e.preventDefault();aiAddFiles(fs);}
+});
+// esconder a barra de baixo e o + dentro do assistente; rolar até a última mensagem ao abrir
+render=(orig=>function(){orig();document.body.classList.toggle('ai-mode',state.view==='ai');if(state.view==='ai'){aiGrow();aiScroll();}})(render);
+// botão no menu do + e atalho na tela inicial
+(()=>{const menu=$('.fab-menu');if(menu&&!menu.querySelector('[data-action=fab-ai]'))menu.insertAdjacentHTML('beforeend','<button class="fab-item ai" role="menuitem" data-action="fab-ai"><span aria-hidden="true">✨</span> Assistente IA</button>');})();
+viewHome=(orig=>function(){
+  return orig().replace('<section class="hero">',`<button class="ai-entry" data-action="fab-ai"><span class="ai-orb sm">${ico('spark')}</span><span class="grow">Diga ou escreva o que gastou ou recebeu…</span><span class="ai-entry-ic">${ico('mic')}${ico('cam')}</span></button><section class="hero">`);
+})(viewHome);
+// a leitura de foto/PDF do botão “Foto” também passa a usar a IA quando ela estiver ligada
+const _readReceiptOCR=readReceipt;
+readReceipt=(orig=>async function(big,onStep){
+  if(AI.on()&&navigator.onLine&&big&&big.canvas){
+    try{
+      onStep&&onStep('Lendo o documento com IA…');
+      const o=await AI.gen([{inline_data:{mime_type:'image/jpeg',data:big.canvas.toDataURL('image/jpeg',.82).split(',')[1]}},{text:DOC_PROMPT}],{timeout:45000});
+      const r=normalizeRead(o,'ia');if(r&&r.amount)return {result:r,reason:null,text:''};
+    }catch(e){console.warn('IA na foto',e);}
+  }
+  return orig(big,onStep);
+})(readReceipt);
+// o backup exportado nunca leva a chave da IA
+download=(orig=>function(text,name,type){
+  if(/backup/.test(String(name))){try{const o=JSON.parse(text);if(o&&o.settings&&o.settings.ai){o.settings={...o.settings,ai:{...o.settings.ai}};delete o.settings.ai.key;text=JSON.stringify(o,null,2);}}catch{}}
+  return orig(text,name,type);
+})(download);
+// atalho em Ajustes › Voz e foto
+pageMedia=(orig=>function(){return `<div class="card"><h3>✨ Assistente IA</h3><p class="muted small" style="margin-top:0">${AI.on()?'IA conectada (Google Gemini).':'Modo básico. Ligue a IA para entender qualquer frase, notas, contas e PDFs.'}</p><div class="two"><button class="btn primary" data-action="fab-ai">Abrir assistente</button><button class="btn ghost" data-action="ai-setup">Configurar IA</button></div></div>`+orig();})(pageMedia);
+
+(()=>{const st=document.createElement('style');st.textContent=`
+.btn.sm{min-height:38px;padding:0 14px;font-size:13.5px;border-radius:12px}
+.ai-entry{width:100%;display:flex;align-items:center;gap:12px;padding:10px 12px 10px 10px;margin:0 0 14px;border-radius:20px;background:var(--card);border:1px solid var(--line);box-shadow:var(--shadow);color:var(--muted);font-weight:600;text-align:left;min-height:58px;position:relative;overflow:hidden}
+.ai-entry::before{content:"";position:absolute;inset:0;border-radius:inherit;padding:1px;background:linear-gradient(135deg,rgba(99,102,241,.7),rgba(217,70,239,.7));-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude;pointer-events:none}
+.ai-entry-ic{display:flex;gap:10px;color:var(--brand)}.ai-entry-ic svg{width:20px;height:20px}
+.ai-orb{width:40px;height:40px;border-radius:14px;display:grid;place-items:center;background:var(--grad);color:#fff;flex:none;box-shadow:0 10px 22px -10px rgba(168,85,247,.9)}
+.ai-orb svg{width:22px;height:22px}
+.ai-orb.sm{width:38px;height:38px;border-radius:12px}
+.fab-item.ai{background:var(--grad);color:#fff;border-color:transparent}
+.ai-wrap{display:flex;flex-direction:column;min-height:calc(100vh - 44px);min-height:calc(100dvh - 44px)}
+.ai-head{display:flex;align-items:center;gap:10px;margin:-6px -16px 12px;position:sticky;top:0;z-index:5;padding:10px 16px;background:rgba(244,245,251,.82);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);border-bottom:1px solid var(--line)}
+[data-theme=dark] .ai-head{background:rgba(11,11,31,.82)}
+@media(min-width:900px){.ai-head{margin:-28px -32px 14px;padding:16px 32px}}
+.ai-mode .toast{bottom:calc(104px + env(safe-area-inset-bottom))}
+.ai-ttl{flex:1;min-width:0}.ai-ttl h1{margin:0;font-size:22px}.ai-ttl p{margin:0;font-size:12.5px;color:var(--muted);display:flex;align-items:center;gap:6px}
+.ai-dot{width:8px;height:8px;border-radius:50%;background:#94a3b8;display:inline-block}.ai-dot.on{background:var(--income);box-shadow:0 0 0 3px rgba(52,211,153,.2)}
+.ai-log{flex:1;display:flex;flex-direction:column;gap:14px;padding-bottom:12px}
+.ai-hello{text-align:center;padding:18px 4px}
+.ai-hello .ai-orb{width:64px;height:64px;border-radius:22px;margin:0 auto 12px}.ai-hello .ai-orb svg{width:32px;height:32px}
+.ai-hello h2{margin:0 0 6px;font-size:21px}.ai-hello p{margin:0 auto 16px;max-width:420px;font-size:14px}
+.ai-sugs{display:flex;flex-wrap:wrap;gap:8px;justify-content:center}
+.ai-sugs .chip{min-height:38px}
+.ai-setup-card{display:block;width:100%;max-width:460px;margin:18px auto 0;text-align:left;padding:14px 16px;border-radius:18px;background:linear-gradient(135deg,rgba(99,102,241,.16),rgba(217,70,239,.12));border:1px solid rgba(168,85,247,.35)}
+.ai-setup-card b{display:block;margin-bottom:4px}.ai-setup-card span{font-size:13px;color:var(--muted)}
+.ai-msg{display:flex;gap:10px;max-width:100%}
+.ai-msg.me{flex-direction:column;align-items:flex-end}
+.ai-msg.me .ai-bub{align-self:flex-end;background:var(--grad);color:#fff;border-radius:20px 20px 6px 20px;border:0;max-width:85%}
+.ai-thumb{max-width:180px;max-height:200px;border-radius:16px;border:1px solid var(--line);object-fit:cover}
+.ai-file{font-size:13px;padding:8px 12px;border-radius:14px;background:var(--card);border:1px solid var(--line)}
+.ai-av{width:32px;height:32px;border-radius:11px;background:var(--grad);color:#fff;display:grid;place-items:center;flex:none;margin-top:2px}.ai-av svg{width:18px;height:18px}
+.ai-col{flex:1;min-width:0;display:flex;flex-direction:column;gap:8px}
+.ai-bub{padding:11px 14px;border-radius:6px 20px 20px 20px;background:var(--card);border:1px solid var(--line);font-size:15px;line-height:1.45;white-space:pre-wrap;word-wrap:break-word;align-self:flex-start;max-width:100%}
+.ai-bub.typing{display:flex;align-items:center;gap:5px;color:var(--muted)}
+.ai-bub.typing span{width:7px;height:7px;border-radius:50%;background:var(--brand);animation:aib 1s infinite}
+.ai-bub.typing span:nth-child(2){animation-delay:.15s}.ai-bub.typing span:nth-child(3){animation-delay:.3s}
+.ai-bub.typing em{font-style:normal;font-size:13px;margin-left:6px}
+@keyframes aib{0%,100%{opacity:.25;transform:translateY(0)}50%{opacity:1;transform:translateY(-3px)}}
+.ai-note{font-size:12.5px;color:var(--warn);padding:0 4px}
+.ai-item{border-radius:18px;background:var(--card);border:1px solid var(--line);padding:10px 12px;box-shadow:var(--shadow)}
+.ai-item.saved{border-color:rgba(52,211,153,.45)}
+.ai-item.discarded{opacity:.55}
+.ai-row{display:flex;align-items:center;gap:12px}
+.ai-row .mid{flex:1;min-width:0}.ai-row .t{font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ai-row .s{font-size:12px;color:var(--muted);line-height:1.35}
+.ai-row .ico{width:40px;height:40px}
+.ai-acts{display:flex;align-items:center;gap:8px;margin-top:10px;flex-wrap:wrap}
+.ai-acts .btn.primary{flex:1}
+.ai-ok{color:var(--income);font-weight:800;font-size:14px;margin-right:auto}
+.ai-lnk{font-weight:700;font-size:13.5px;color:var(--brand);padding:6px 4px}
+.ai-x{width:38px;height:38px;border-radius:12px;display:grid;place-items:center;color:var(--muted);border:1px solid var(--line)}.ai-x svg{width:16px;height:16px}
+.ai-pass{display:flex;gap:8px}
+.ai-composer{position:sticky;bottom:0;z-index:6;padding:10px 0 calc(10px + env(safe-area-inset-bottom));background:linear-gradient(transparent,var(--bg) 26%)}
+.ai-bar{display:flex;align-items:flex-end;gap:6px;padding:6px;border-radius:26px;background:var(--solid);border:1px solid var(--line);box-shadow:0 16px 40px -18px rgba(0,0,0,.6)}
+[data-theme=dark] .ai-bar{background:#17172f;border-color:rgba(129,140,248,.25)}
+.ai-bar textarea{flex:1;min-width:0;border:0;background:none;outline:none;resize:none;font-size:16px;line-height:1.35;padding:11px 4px;max-height:160px;min-height:44px}
+.ai-tool{width:44px;height:44px;border-radius:50%;display:grid;place-items:center;color:var(--muted);flex:none;cursor:pointer}
+.ai-tool:hover{background:rgba(148,163,184,.14)}
+.ai-tool svg,.ai-send svg{width:22px;height:22px}
+.ai-mic.rec{background:var(--expense);color:#fff;animation:aipulse 1.2s infinite}
+@keyframes aipulse{0%{box-shadow:0 0 0 0 rgba(251,113,133,.6)}100%{box-shadow:0 0 0 14px rgba(251,113,133,0)}}
+.ai-send{width:44px;height:44px;border-radius:50%;display:grid;place-items:center;background:var(--grad);color:#fff;flex:none;box-shadow:0 8px 18px -8px rgba(168,85,247,.9)}
+.ai-hint{margin:6px 8px 0;font-size:12px;color:var(--muted);min-height:16px}
+.ai-files{display:flex;gap:8px;overflow-x:auto;padding:0 2px}
+.ai-files:not(:empty){margin-bottom:8px}
+.ai-chipf{display:flex;align-items:center;gap:8px;padding:6px 6px 6px 8px;border-radius:14px;background:var(--card);border:1px solid var(--line);font-size:12.5px;max-width:220px;flex:none}
+.ai-chipf img{width:34px;height:34px;border-radius:9px;object-fit:cover}
+.ai-chipf span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ai-chipf button{width:28px;height:28px;display:grid;place-items:center;color:var(--muted)}.ai-chipf button svg{width:14px;height:14px}
+.ai-status{padding:12px 14px;border-radius:16px;background:rgba(148,163,184,.12);margin-bottom:12px}
+.ai-status.on{background:rgba(52,211,153,.12)}
+.ai-status b{display:block}.ai-status span{font-size:13px;color:var(--muted)}
+.ai-steps{margin:0 0 12px;padding-left:20px;font-size:14px;line-height:1.6}
+.ai-steps a{color:var(--brand);font-weight:700}
+.ai-mode .main{padding-bottom:0}
+@media(max-width:899px){.ai-mode .bottom,.ai-mode .fab-wrap{display:none!important}.ai-mode .main{padding-top:6px}}
+@media(min-width:900px){.ai-mode .fab-wrap{display:none!important}.ai-wrap{max-width:820px;margin:0 auto;min-height:calc(100vh - 56px)}.ai-back{display:none}}
+`;document.head.appendChild(st);})();
+
 boot();
 </script>
 </body>
