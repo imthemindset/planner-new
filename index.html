@@ -3398,18 +3398,21 @@ const AI={
     const verL=n=>{const m=n.match(/^gemini-(\d+(?:\.\d+)?)-flash-lite$/);return m?parseFloat(m[1]):-1;};
     const cands=[...ok.filter(n=>ver(n)>0).sort((a,b)=>ver(b)-ver(a)),...['gemini-flash-latest','gemini-2.5-flash'].filter(n=>ok.includes(n)),...ok.filter(n=>verL(n)>0).sort((a,b)=>verL(b)-verL(a)),...(ok.includes('gemini-flash-lite-latest')?['gemini-flash-lite-latest']:[])];
     store.set('pf_ai_cands',[...new Set(cands)].slice(0,7));
+    const liteN=ok.filter(n=>verL(n)>0).sort((a,b)=>verL(b)-verL(a))[0]||(ok.includes('gemini-flash-lite-latest')?'gemini-flash-lite-latest':'');
+    store.set('pf_ai_lite',liteN);
     pick=cands[0]
       ||(ok.includes('gemini-flash-latest')?'gemini-flash-latest':'')
       ||ok.find(n=>/^gemini-.*flash/.test(n)&&!/lite|live|tts|image|audio|embed|exp|preview/.test(n))
       ||ok.find(n=>/^gemini-.*flash/.test(n)&&!/live|tts|image|audio|embed/.test(n))||'gemini-flash-latest';
     store.set('pf_ai_model',pick);return pick;
   },
-  async gen(parts,{sys,history=[],json=true,timeout=90000}={}){
+  async gen(parts,{sys,history=[],json=true,timeout=90000,fast=false}={}){
     let model=await this.pickModel(),think=true,lastErr=null;
+    const lite=fast&&store.get('pf_ai_lite','');if(lite)model=lite;
     const tried=new Set();
     // pouco "raciocínio" interno = resposta rápida (ler um gasto não precisa de raciocínio longo)
     const thinkCfg=m=>/^gemini-2\.5/.test(m)?(/pro/.test(m)?null:{thinkingBudget:0}):/^gemini-(\d+)/.test(m)&&+m.match(/^gemini-(\d+)/)[1]>=3?{thinkingLevel:'low'}:null;
-    const errs=[],retried=new Set();
+    const errs=[],retried=new Set();if(lite)retried.add(lite);
     for(let a=0;a<8;a++){
       tried.add(model);
       const body={contents:[...history,{role:'user',parts}],generationConfig:{temperature:.1}};
@@ -3437,6 +3440,7 @@ const AI={
         throw Object.assign(new Error(m||'http '+r.status),{status:r.status,detail:errs.join(' | ')});
       }
       this.last=model;
+      if(model!==lite)store.set('pf_ai_model',model);
       const j=await r.json(),c=(j.candidates||[])[0];
       const txt=((c&&c.content&&c.content.parts)||[]).map(p=>p.text||'').join('');
       if(!txt)throw Object.assign(new Error('vazio'),{code:'empty',block:j.promptFeedback&&j.promptFeedback.blockReason});
@@ -3580,6 +3584,14 @@ async function aiProcess(text,files,am){
     }
   }
   if(!text&&!preps.length)return;
+  if(text&&!preps.length&&!/[?]|\b(quanto|qual|quais|quando|como|resumo|saldo|maior|menor|media|média|compar)/i.test(text)){
+    let v=[];try{v=parseVoice(text)||[];}catch(e){}
+    const okAll=v.length&&v.every(it=>it&&it.amount>0&&it.category&&it.category!=='Outros'&&it.description&&norm(it.description)!==norm(it.category));
+    if(okAll){
+      am.items=v.map(it=>({...it,installments:it.installments||1,src:'rapido'}));am.src='rapido';
+      am.text=v.length>1?`Anotei ${v.length} lançamentos.`:`Anotei: ${v[0].description}, ${brl(v[0].amount)}.`;return;
+    }
+  }
   if(AI.on()&&navigator.onLine){
     try{
       am.busy=preps.length?'Lendo o documento com IA…':'Entendendo…';aiPaint();
@@ -3594,7 +3606,7 @@ async function aiProcess(text,files,am){
       while(hist.length&&hist[0].role!=='user')hist.shift();
       for(let k=hist.length-1;k>0;k--)if(hist[k].role===hist[k-1].role){hist[k-1].parts[0].text+='\n'+hist[k].parts[0].text;hist.splice(k,1);}
       if(hist.length&&hist[hist.length-1].role==='user')hist.pop();
-      const res=await AI.gen(parts,{sys:aiSys(),history:hist});
+      const res=await AI.gen(parts,{sys:aiSys(),history:hist,fast:!preps.length});
       const items=(Array.isArray(res.items)?res.items:[]).map(o=>aiItem(o,'ia')).filter(Boolean);
       if(items.length===1&&preps.length===1&&preps[0].photo)items[0].photo=preps[0].photo;
       am.items=items;am.text=String(res.reply||'').trim()||(items.length?`Anotei ${items.length} lançamento${items.length>1?'s':''}.`:'Não encontrei nenhum valor para lançar.');
