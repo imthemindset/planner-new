@@ -3,7 +3,14 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#6366f1">
+<meta name="theme-color" content="#0b0b1f">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="icon" type="image/png" href="icons/icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Plann-C">
 <title>Planejador Financeiro</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -257,7 +264,7 @@ pre.code{background:rgba(148,163,184,.15);border-radius:12px;padding:12px;font-s
 /* =====================================================================
    0. CONFIGURAÇÃO E CONSTANTES
    ===================================================================== */
-const APP_VERSION='2.6';
+const APP_VERSION='2.7';
 const FB_VER='10.12.0';
 const firebaseConfig={
   apiKey:"AIzaSyCdLPPg0DNm99j5sL02QGONqa_LQZ4Ns7M",
@@ -4315,6 +4322,137 @@ actions['terms']=()=>openSheet(`<h3>Termos e privacidade</h3><div class="small m
  <p><b>Fotos.</b> Comprovantes são reduzidos e só ficam anexados ao lançamento que você salvar.</p>
  <p>O Plann-C é uma ferramenta de organização pessoal e não oferece aconselhamento financeiro.</p></div>
  <button class="btn ghost block" style="margin-top:12px" data-sheet-x="0">Fechar</button>`);
+
+/* =====================================================================
+   29. NOTIFICAÇÕES NO CELULAR (mesmo com o app fechado)
+   - Aparelho: service worker (sw.js) + Firebase Cloud Messaging guarda um "endereço" de envio.
+   - Envio: GitHub Actions roda de hora em hora (notify/send.js) e manda os avisos no horário de cada um.
+   - Avisos: despesas do dia (manhã), lançamentos do dia (noite) e resumo semanal.
+   ===================================================================== */
+const IS_STANDALONE=matchMedia('(display-mode: standalone)').matches||navigator.standalone===true;
+const devName=()=>{const u=navigator.userAgent;const os=/iPhone/.test(u)?'iPhone':/iPad/.test(u)||IS_IOS?'iPad':/Android/.test(u)?'Android':/Windows/.test(u)?'Windows':/Mac/.test(u)?'Mac':'Aparelho';const br=/EdgA?\//.test(u)?'Edge':/CriOS|Chrome\//.test(u)?'Chrome':/FxiOS|Firefox/.test(u)?'Firefox':/Safari/.test(u)?'Safari':'navegador';return `${os} · ${IS_STANDALONE?'app na tela inicial':br}`;};
+const PUSH={
+  supported(){return 'serviceWorker' in navigator&&'PushManager' in window&&typeof Notification!=='undefined';},
+  P(){if(!S().push||typeof S().push!=='object')S().push={};return S().push;},
+  vapid(){return String(this.P().vapid||'').trim();},
+  tokens(){return Array.isArray(this.P().tokens)?this.P().tokens:[];},
+  here(){const t=store.get('pf_push_tok','');return !!t&&this.tokens().some(x=>x.t===t)&&typeof Notification!=='undefined'&&Notification.permission==='granted';},
+  async messaging(){
+    const base=`https://www.gstatic.com/firebasejs/${FB_VER}/`;
+    const [appM,msgM]=await Promise.all([import(base+'firebase-app.js'),import(base+'firebase-messaging.js')]);
+    if(msgM.isSupported&&!(await msgM.isSupported()))throw Object.assign(new Error('unsupported'),{code:'unsupported'});
+    return {m:msgM.getMessaging(appM.getApp()),msgM};
+  },
+  async enable(){
+    if(state.mode!=='firebase')throw Object.assign(new Error('login'),{code:'login'});
+    if(IS_IOS&&!IS_STANDALONE)throw Object.assign(new Error('ios'),{code:'ios-install'});
+    if(!this.supported())throw Object.assign(new Error('unsupported'),{code:'unsupported'});
+    if(!this.vapid())throw Object.assign(new Error('vapid'),{code:'no-vapid'});
+    const perm=await Notification.requestPermission(); // precisa vir direto do toque
+    if(perm!=='granted')throw Object.assign(new Error('denied'),{code:'denied'});
+    const reg=await navigator.serviceWorker.register('sw.js',{scope:'./'});await navigator.serviceWorker.ready;
+    const {m,msgM}=await this.messaging();
+    const t=await msgM.getToken(m,{vapidKey:this.vapid(),serviceWorkerRegistration:reg});
+    if(!t)throw Object.assign(new Error('token'),{code:'token'});
+    const P=this.P();P.tz=Intl.DateTimeFormat().resolvedOptions().timeZone||'America/Sao_Paulo';
+    const dev=devName();
+    P.tokens=[...this.tokens().filter(x=>x.t!==t&&x.dev!==dev),{t,dev,at:new Date().toISOString()}].slice(-8);
+    store.set('pf_push_tok',t);await saveSettings(false);return t;
+  },
+  async disable(t){
+    const mine=store.get('pf_push_tok','');t=t||mine;
+    this.P().tokens=this.tokens().filter(x=>x.t!==t);
+    if(t===mine){store.del('pf_push_tok');try{const {m,msgM}=await this.messaging();await msgM.deleteToken(m);}catch(e){console.warn(e);}}
+    await saveSettings(false);
+  },
+  async testHere(){
+    const reg=await navigator.serviceWorker.getRegistration('./')||await navigator.serviceWorker.register('sw.js',{scope:'./'});
+    await reg.showNotification('🔔 Teste do Plann-C',{body:'Se você está vendo isto, as notificações deste aparelho funcionam.',icon:'icons/icon-192.png',tag:'teste'});
+  }
+};
+const pushErr=e=>({login:'Entre na sua conta para ativar.','ios-install':'No iPhone, primeiro adicione o Plann-C à Tela de Início e abra por lá (veja abaixo).',unsupported:'Este navegador não aceita notificações de sites. Use o Chrome no Android/computador, ou o app na Tela de Início no iPhone.','no-vapid':'Falta a configuração única (passo 1).',denied:'As notificações foram bloqueadas. Libere nas configurações do navegador e tente de novo.',token:'Não consegui registrar este aparelho. Tente de novo.'}[e&&e.code]||('Não consegui ativar: '+((e&&e.message)||'erro')));
+const HOURS=Array.from({length:24},(_,h)=>[`${pad(h)}:00`,`${pad(h)}:00`]);
+pageNotif=function(){
+  const n=S().notif,on=PUSH.here(),toks=PUSH.tokens(),hasV=!!PUSH.vapid();
+  let status;
+  if(state.mode!=='firebase')status=`<div class="notice">Entre na sua conta para ativar as notificações.</div>`;
+  else if(on)status=`<div class="ai-status on"><b>✅ Ativadas neste aparelho</b><span>${esc(devName())}</span></div><div class="two"><button class="btn ghost" data-action="push-test">🔔 Testar aqui</button><button class="btn ghost" data-action="push-off">Desativar aqui</button></div>`;
+  else if(IS_IOS&&!IS_STANDALONE)status=`<div class="ai-status"><b>📱 No iPhone, falta 1 passo</b><span>O iPhone só manda notificações de apps adicionados à Tela de Início.</span></div><ol class="ai-steps"><li>Toque em <b>Compartilhar</b> (o quadrado com a seta ⬆️) no Safari.</li><li>Escolha <b>Adicionar à Tela de Início</b> e toque em Adicionar.</li><li>Abra o Plann-C pelo novo ícone e volte aqui para ativar.</li></ol>`;
+  else if(!hasV)status=`<div class="ai-status"><b>⚙️ Falta a configuração única</b><span>São 2 passos no computador, uma vez só. Depois é só ativar em cada aparelho.</span></div><button class="btn primary block" data-action="push-setup">Ver o passo a passo</button>`;
+  else status=`<div class="ai-status"><b>Desativadas neste aparelho</b><span>${esc(devName())}</span></div><button class="btn primary block" data-action="push-on">🔔 Ativar notificações neste aparelho</button><p id="push-msg" class="err" role="alert"></p>`;
+  const devs=toks.length?`<p class="muted small" style="margin:12px 0 0">Aparelhos que recebem: ${toks.map(x=>esc(x.dev||'aparelho')).join(' · ')}</p>`:'';
+  return `<div class="card"><h3>🔔 Notificações no celular</h3><p class="muted small" style="margin-top:0">Chegam mesmo com o app fechado, no horário que você escolher.</p>${status}${devs}
+    ${hasV&&state.mode==='firebase'?`<button class="ai-lnk" data-action="push-setup" style="margin-top:6px">Configuração e teste do envio ›</button>`:''}</div>
+   <div class="card cardx"><h3>O que avisar</h3>
+    ${trow('Despesas do dia','De manhã: o que vence hoje, o que está atrasado e o que vence nos próximos dias','notif.bills',n.bills)}
+    ${n.bills?`<div class="two">${sel('Horário','notif.billsTime',HOURS,n.billsTime||'08:00')}${sel('Olhar até','notif.billsDays',[[1,'1 dia'],[2,'2 dias'],[3,'3 dias'],[5,'5 dias'],[7,'7 dias']],n.billsDays||3,'int')}</div>`:''}
+    ${trow('Lançamentos do dia','À noite: resumo do que você lançou hoje, ou um lembrete se não lançou nada','notif.daily',n.daily)}
+    ${n.daily?sel('Horário','notif.dailyTime',HOURS,/^\d\d:00$/.test(n.dailyTime||'')?n.dailyTime:'20:00'):''}
+    ${trow('Resumo semanal','Receitas, despesas e maior categoria dos últimos 7 dias','notif.weekly',n.weekly)}
+    ${n.weekly?sel('Dia do resumo','notif.weeklyDay',DAYS_FULL.map((d,i)=>[i,d]),n.weeklyDay??1,'int'):''}
+    <p class="muted small" style="margin:6px 0 0">Com o app aberto, os mesmos avisos também aparecem aqui dentro.</p></div>`;
+};
+function pushSetup(){
+  const v=PUSH.vapid();
+  openSheet(`<h3>Configuração única das notificações</h3>
+   <p class="muted small" style="margin-top:0">Faça no computador. Leva uns 5 minutos e é tudo gratuito.</p>
+   <div class="card" style="padding:14px"><b>Passo 1 · Chave pública (Firebase)</b>
+    <ol class="ai-steps" style="margin-top:8px"><li>Abra o <a href="https://console.firebase.google.com/project/${esc(firebaseConfig.projectId)}/settings/cloudmessaging" target="_blank" rel="noopener">Firebase › Cloud Messaging</a>.</li><li>Em <b>Configuração da Web › Certificados push da Web</b>, toque em <b>Gerar par de chaves</b>.</li><li>Copie a chave (começa com <b>B</b>) e cole aqui:</li></ol>
+    <div class="field"><input id="push-vapid" class="input" autocomplete="off" spellcheck="false" placeholder="${v?'Chave salva ✓ (cole outra para trocar)':'Cole a chave pública aqui'}"></div>
+    <button class="btn primary block" data-action="push-vapid-save">Salvar chave</button><p id="pv-msg" class="err" role="alert"></p></div>
+   <div class="card cardx" style="padding:14px"><b>Passo 2 · Envio automático (GitHub)</b>
+    <ol class="ai-steps" style="margin-top:8px"><li>No <a href="https://console.firebase.google.com/project/${esc(firebaseConfig.projectId)}/settings/serviceaccounts/adminsdk" target="_blank" rel="noopener">Firebase › Contas de serviço</a>, toque em <b>Gerar nova chave privada</b>. Baixa um arquivo .json.</li><li>Abra os <a href="https://github.com/imthemindset/planner-new/settings/secrets/actions/new" target="_blank" rel="noopener">segredos do repositório no GitHub</a>.</li><li>Nome: <b>FIREBASE_SERVICE_ACCOUNT</b>. Valor: abra o .json no Bloco de Notas, copie <b>tudo</b> e cole. Toque em <b>Add secret</b>.</li><li>Apague o arquivo .json do computador. Ele dá acesso total ao seu Firebase.</li></ol></div>
+   <div class="card cardx" style="padding:14px"><b>Passo 3 · Testar</b>
+    <ol class="ai-steps" style="margin-top:8px"><li>Ative as notificações em cada aparelho (no iPhone, pelo ícone na Tela de Início).</li><li>Abra o <a href="https://github.com/imthemindset/planner-new/actions/workflows/notificacoes.yml" target="_blank" rel="noopener">envio no GitHub Actions</a>, toque em <b>Run workflow</b> e confirme. Em cerca de 1 minuto chegam os avisos ligados.</li></ol>
+    <p class="muted small" style="margin:0">Depois disso o envio roda sozinho, de hora em hora. Se o repositório passar 60 dias sem nenhuma alteração, o GitHub pausa o envio e avisa por e-mail; é só reativar em Actions.</p></div>
+   <button class="btn ghost block" style="margin-top:12px" data-sheet-x="0">Fechar</button>`);
+}
+Object.assign(actions,{
+  'push-setup'(){pushSetup();},
+  async 'push-vapid-save'(){
+    const v=String((elx('push-vapid')||{}).value||'').trim().replace(/\s+/g,''),msg=elx('pv-msg');
+    if(!/^B[A-Za-z0-9_-]{60,}$/.test(v)){if(msg)msg.textContent='Essa não parece a chave pública (ela começa com B e é bem longa).';return;}
+    PUSH.P().vapid=v;await saveSettings(false);closeSheet();render();toast('Chave salva ✓ Agora ative neste aparelho.');
+  },
+  async 'push-on'(el){
+    el.disabled=true;const msg=elx('push-msg');if(msg)msg.textContent='';
+    try{await PUSH.enable();if(!S().notif.bills&&!S().notif.daily){S().notif.bills=true;S().notif.daily=true;if(!S().notif.billsTime)S().notif.billsTime='08:00';if(!/^\d\d:00$/.test(S().notif.dailyTime||''))S().notif.dailyTime='20:00';await saveSettings(false);}render();toast('Notificações ativadas neste aparelho ✓');}
+    catch(e){console.warn(e);el.disabled=false;if(msg)msg.textContent=pushErr(e);else toast(pushErr(e));}
+  },
+  async 'push-off'(){if(await confirmSheet('Desativar notificações','Este aparelho deixa de receber os avisos.','Desativar')){await PUSH.disable();render();toast('Desativadas neste aparelho.');}},
+  async 'push-test'(){try{await PUSH.testHere();}catch(e){console.warn(e);toast('Não consegui mostrar o teste: '+(e.message||'erro'));}}
+});
+// avisos com o app aberto: mesmas mensagens do envio automático (e sem repetir quando o push está ligado aqui)
+checkReminders=function(){
+  if(!state.user||state.loading||PUSH.here())return;
+  const n=S().notif,k=pk('rem'),mk=store.get(k,{}),today=todayStr(),h=new Date().getHours();let ch=false;
+  const hr=v=>{const x=parseInt(String(v||'').split(':')[0],10);return isNaN(x)?null:x;};
+  if(n.bills&&mk.bills!==today&&h>=(hr(n.billsTime)??8)){
+    const lim=addDays(today,n.billsDays||3),due=state.tx.filter(t=>t.type!=='income'&&t.status==='pending'&&t.date<=lim),now=due.filter(t=>t.date===today);
+    if(due.length)notify(now.length?(now.length>1?`💸 ${now.length} despesas vencem hoje`:'💸 Despesa vence hoje'):'🗓️ Contas a vencer',now.length?now.slice(0,3).map(t=>`${t.description} ${brl(t.amount)}`).join(', '):`${due.length} até ${fmtDate(lim)}: ${brl(due.reduce((a,t)=>a+t.amount,0))}`);
+    mk.bills=today;ch=true;
+  }
+  if(n.daily&&mk.daily!==today&&h>=(hr(n.dailyTime)??20)){
+    const l=state.tx.filter(t=>t.date===today),e=l.filter(t=>t.type==='expense');
+    notify(l.length?'📊 Seus lançamentos de hoje':'✍️ Hora de lançar',l.length?`${l.length} lançamento${l.length>1?'s':''}${e.length?' · gastos '+brl(e.reduce((a,t)=>a+t.amount,0)):''}`:'Você ainda não registrou nada hoje.');
+    mk.daily=today;ch=true;
+  }
+  if(n.weekly&&mk.weekly!==today&&new Date().getDay()===(n.weeklyDay??1)&&h>=(hr(n.billsTime)??8)){
+    const from=addDays(today,-6),l=state.tx.filter(t=>t.date>=from&&t.date<=today),s=sums(l),top=Object.entries(catTotals(l,'expense')).sort((a,b)=>b[1]-a[1])[0];
+    notify('🗓️ Resumo da semana',`Receitas ${brl(s.income)} · Despesas ${brl(s.expense)}${top?` · Maior categoria: ${top[0]}`:''}`);
+    mk.weekly=today;ch=true;
+  }
+  if(ch)store.set(k,mk);
+};
+// tocar no aviso "Hora de lançar" abre direto o assistente
+hooks.afterLoad.push(()=>{if(location.hash==='#ai'){try{history.replaceState(null,'',location.pathname+location.search);}catch{}state.view='ai';render();}});
+// mantém o registro do aparelho atualizado (o endereço de envio pode mudar com o tempo)
+hooks.afterLoad.push(()=>{
+  if(state.mode!=='firebase'||!PUSH.vapid()||!store.get('pf_push_tok','')||!PUSH.supported()||Notification.permission!=='granted')return;
+  setTimeout(async()=>{try{const reg=await navigator.serviceWorker.register('sw.js',{scope:'./'});const {m,msgM}=await PUSH.messaging();const t=await msgM.getToken(m,{vapidKey:PUSH.vapid(),serviceWorkerRegistration:reg});
+    if(t&&t!==store.get('pf_push_tok','')){const old=store.get('pf_push_tok','');PUSH.P().tokens=[...PUSH.tokens().filter(x=>x.t!==old&&x.t!==t),{t,dev:devName(),at:new Date().toISOString()}].slice(-8);store.set('pf_push_tok',t);saveSettings(false);}}catch(e){console.warn('push refresh',e);}},4000);
+});
+(()=>{const sp=SPAGES.find(x=>x.id==='notif');if(sp)sp.d='Despesas do dia, lançamentos e resumo semanal';})();
 
 boot();
 </script>
