@@ -257,7 +257,7 @@ pre.code{background:rgba(148,163,184,.15);border-radius:12px;padding:12px;font-s
 /* =====================================================================
    0. CONFIGURAÇÃO E CONSTANTES
    ===================================================================== */
-const APP_VERSION='2.5';
+const APP_VERSION='2.6';
 const FB_VER='10.12.0';
 const firebaseConfig={
   apiKey:"AIzaSyCdLPPg0DNm99j5sL02QGONqa_LQZ4Ns7M",
@@ -4261,6 +4261,60 @@ render=(orig=>function(){orig();if(state.view==='reports'&&!state.loading)drawCh
 .rp-tr em{font-style:normal;font-weight:800;font-size:12.5px;text-align:right;color:var(--muted)}.rp-tr em.bad{color:var(--expense)}.rp-tr em.ok{color:var(--income)}
 .rp-ask{margin-top:14px}
 `;document.head.appendChild(st);})();
+
+/* =====================================================================
+   28. AJUSTES: revisão (menos duplicação, textos atualizados, nada de risco à toa)
+   ===================================================================== */
+// Voz e foto passa a ser a página do Assistente
+(()=>{const sc=SPAGES.find(x=>x.id==='security');if(sc)sc.d='Senha e sessões nos aparelhos';})();
+(()=>{const sp=SPAGES.find(x=>x.id==='media');if(sp){sp.i='✨';sp.t='Assistente IA, voz e foto';sp.d='IA, lançamento automático, como falar e fotos';}})();
+pageMedia=function(){
+  const k=AI.key(),model=store.get('pf_ai_model','');
+  return `<div class="card"><h3>✨ Assistente IA</h3>
+    <div class="ai-status ${k?'on':''}">${k?`<b>IA conectada</b><span>Google Gemini${model?' · '+esc(model):''} · chave …${esc(k.slice(-4))}</span>`:`<b>Modo básico</b><span>Entende frases simples e lê fotos por OCR. Ligue a IA (grátis) para entender qualquer frase, notas, contas, PDFs e perguntas.</span>`}</div>
+    <div class="two"><button class="btn primary" data-action="fab-ai">✨ Abrir</button><button class="btn ghost" data-action="ai-setup">${k?'Gerenciar IA':'Ligar a IA'}</button></div></div>
+   <div class="card cardx"><h3>Como ele lança</h3>${trow('Lançar automaticamente','Lança assim que entender, com Desfazer e Editar na conversa. Desligado: você confirma com 1 toque. Leitura de foto sem IA sempre pede confirmação.','ai.auto',AIC().auto!==false)}</div>
+   <div class="card cardx"><h3>🎙️ Voz</h3>
+    ${sel('Como falar','ai.voice',[['auto','Automático (recomendado)'],['kbd','Microfone do teclado (nunca pede permissão)'],['app','Microfone do app']],AIC().voice||'auto')}
+    <p class="muted small" style="margin:-4px 0 12px">${IS_IOS?'No iPhone o automático usa o 🎤 do teclado: sem pedidos de permissão.':'Neste aparelho o automático usa o microfone do app. O navegador pede permissão só na primeira vez.'}</p>
+    ${sel('Idioma da voz','media.voiceLang',[['pt-BR','Português (Brasil)'],['en-US','English (US)'],['es-ES','Español']],S().media.voiceLang||'pt-BR')}</div>
+   <div class="card cardx"><h3>📷 Fotos e PDFs</h3><p class="muted small" style="margin-top:0">${k?'Lidos pela IA, com o leitor do próprio aparelho (OCR) como plano B.':'Lidos pelo leitor do próprio aparelho (OCR). Com a IA ligada, a leitura fica bem mais precisa.'} Funciona com nota, cupom, comprovante de Pix, contas e boletos.</p>
+    <button class="btn ghost block" data-action="test-photo">Testar leitura com um exemplo</button></div>`;
+};
+// Botões Voz e Foto do + agora abrem o assistente (sem pedidos de permissão no iPhone)
+actions['fab-voice']=()=>{toggleFab(false);state.view='ai';state.settingsPage=null;render();window.scrollTo(0,0);aiMic();};
+actions['fab-photo']=()=>{toggleFab(false);state.view='ai';state.settingsPage=null;render();const f=elx('ai-file');if(f)f.click();};
+(()=>{const v=$('.fab-menu [data-action=fab-voice]'),p=$('.fab-menu [data-action=fab-photo]');if(v)v.innerHTML='<span aria-hidden="true">🎙️</span> Falar';if(p)p.innerHTML='<span aria-hidden="true">📷</span> Foto ou PDF';})();
+// Perfil: o "Sair" já está em Ajustes e em Conta e segurança
+pageProfile=(o=>function(){return o().replace(/<div class="card cardx"><h3>Sessão<\/h3>[\s\S]*?<\/button><\/div>\s*$/,'');})(pageProfile);
+// Preferências: idioma só tinha português (os outros eram "em breve")
+pagePrefs=(o=>function(){return o().replace(/<div class="field"><label for="s-prefs\.lang">[\s\S]*?<\/select><\/div>/,'');})(pagePrefs);
+// Segurança: o cadastro está fechado, então excluir a conta impediria entrar de novo
+pageSecurity=(o=>function(){
+  return o().replace(/<div class="card cardx"><h3 style="color:var\(--expense\)">Zona de risco<\/h3>[\s\S]*?<\/div>/,
+    `<div class="card cardx"><h3>Apagar dados</h3><p class="muted small" style="margin-top:0">Para começar do zero, apague lançamentos e metas em <b>Dados e backup</b>. A conta continua, porque o cadastro do Plann-C está fechado e não daria para criá-la de novo.</p><button class="btn ghost block" data-action="s-open" data-p="data">Ir para Dados e backup</button></div>`);
+})(pageSecurity);
+// Categorias: dica do campo de regra sem cortar
+pageCats=(o=>function(){return o().replace('placeholder="Palavra (ex.: Shell)"','placeholder="Ex.: shell"');})(pageCats);
+// Perguntas frequentes em linguagem simples, incluindo o assistente
+FAQ.splice(0,FAQ.length,
+ ['Onde ficam meus dados?','Na sua conta, na nuvem (Firebase), e só você tem acesso. Uma cópia fica neste aparelho para o app abrir rápido e funcionar sem internet.'],
+ ['Como uso o assistente?','Toque em ✨ (no Início ou no botão +) e escreva, fale ou mande foto/PDF: “almoço 45 no débito”, “recebi 1.500 de freela”, uma nota fiscal ou uma conta. Também dá para perguntar: “quanto gastei entre dia 1 e 15?”.'],
+ ['A IA vê meus dados?','Só o que é preciso para responder: a mensagem ou a foto que você manda e um resumo dos seus números. Os relatórios são calculados no próprio app. A chave da IA fica guardada só na sua conta.'],
+ ['Por que no iPhone a voz é pelo teclado?','Porque o microfone do teclado nunca pede permissão. O do navegador, no iPhone, costuma pedir de novo a cada vez que o app é aberto.'],
+ ['Como funciona o mês financeiro?','Se o mês começar no dia 5, “outubro” vai de 05/10 a 04/11. Início, relatórios e filtros usam esse período. Mude em Preferências.'],
+ ['Por que não recebo lembretes com o app fechado?','Sites só mostram avisos enquanto estão abertos. Para avisos com o app fechado seria preciso um servidor, que o Plann-C não tem.'],
+ ['Como faço backup?','Em Dados e backup: o JSON restaura tudo e a planilha CSV abre no Excel. Guarde o arquivo fora do celular.'],
+ ['Como o app aprende as categorias?','Quando você troca a categoria sugerida, ele guarda uma regra com as palavras da descrição. Veja e apague as regras em Categorias e tags.'],
+ ['Sem internet, perco lançamentos?','Não. Eles ficam salvos no aparelho e são enviados quando a conexão voltar.']
+);
+actions['terms']=()=>openSheet(`<h3>Termos e privacidade</h3><div class="small muted" style="line-height:1.55">
+ <p><b>Seus dados são seus.</b> Lançamentos, metas e configurações ficam na sua conta no Firebase e não são vendidos nem compartilhados por este app.</p>
+ <p><b>Assistente IA.</b> Quando a IA está ligada, a mensagem ou a foto enviada e um resumo dos seus números vão para o Google Gemini, usando a sua própria chave. No uso gratuito, o Google pode usar esse conteúdo para melhorar os produtos dele. Sem a IA, tudo é processado no próprio aparelho.</p>
+ <p><b>Voz.</b> Pelo teclado, o ditado é feito pelo sistema do celular. Pelo microfone do app, pelo serviço de voz do navegador.</p>
+ <p><b>Fotos.</b> Comprovantes são reduzidos e só ficam anexados ao lançamento que você salvar.</p>
+ <p>O Plann-C é uma ferramenta de organização pessoal e não oferece aconselhamento financeiro.</p></div>
+ <button class="btn ghost block" style="margin-top:12px" data-sheet-x="0">Fechar</button>`);
 
 boot();
 </script>
