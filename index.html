@@ -3395,30 +3395,51 @@ const AI={
     const j=await r.json();
     const ok=(j.models||[]).filter(m=>(m.supportedGenerationMethods||[]).includes('generateContent')).map(m=>String(m.name).replace(/^models\//,''));
     const ver=n=>{const m=n.match(/^gemini-(\d+(?:\.\d+)?)-flash$/);return m?parseFloat(m[1]):-1;};
-    pick=ok.filter(n=>ver(n)>0).sort((a,b)=>ver(b)-ver(a))[0]
+    const cands=[...ok.filter(n=>ver(n)>0).sort((a,b)=>ver(b)-ver(a)),...['gemini-2.5-flash','gemini-flash-latest','gemini-2.5-flash-lite'].filter(n=>ok.includes(n))];
+    store.set('pf_ai_cands',[...new Set(cands)].slice(0,4));
+    pick=cands[0]
       ||(ok.includes('gemini-flash-latest')?'gemini-flash-latest':'')
       ||ok.find(n=>/^gemini-.*flash/.test(n)&&!/lite|live|tts|image|audio|embed|exp|preview/.test(n))
       ||ok.find(n=>/^gemini-.*flash/.test(n)&&!/live|tts|image|audio|embed/.test(n))||'gemini-flash-latest';
     store.set('pf_ai_model',pick);return pick;
   },
-  async gen(parts,{sys,history=[],json=true,timeout=60000}={}){
-    let model=await this.pickModel();
-    const body={contents:[...history,{role:'user',parts}],generationConfig:{temperature:.1}};
-    if(json)body.generationConfig.responseMimeType='application/json';
-    if(sys)body.systemInstruction={parts:[{text:sys}]};
-    for(let a=0;a<2;a++){
+  async gen(parts,{sys,history=[],json=true,timeout=90000}={}){
+    let model=await this.pickModel(),think=true,lastErr=null;
+    const tried=new Set();
+    // pouco "raciocínio" interno = resposta rápida (ler um gasto não precisa de raciocínio longo)
+    const thinkCfg=m=>/^gemini-2\.5/.test(m)?(/pro/.test(m)?null:{thinkingBudget:0}):/^gemini-(\d+)/.test(m)&&+m.match(/^gemini-(\d+)/)[1]>=3?{thinkingLevel:'low'}:null;
+    for(let a=0;a<4;a++){
+      tried.add(model);
+      const body={contents:[...history,{role:'user',parts}],generationConfig:{temperature:.1}};
+      if(json)body.generationConfig.responseMimeType='application/json';
+      const tc=think?thinkCfg(model):null;if(tc)body.generationConfig.thinkingConfig=tc;
+      if(sys)body.systemInstruction={parts:[{text:sys}]};
       const ctrl=new AbortController(),tm=setTimeout(()=>ctrl.abort(),timeout);let r;
       try{r=await fetch(`${GEM}/models/${encodeURIComponent(model)}:generateContent`,{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':this.key()},body:JSON.stringify(body),signal:ctrl.signal});}
-      catch(e){throw Object.assign(new Error(e.name==='AbortError'?'timeout':'network'),{code:e.name==='AbortError'?'timeout':'network'});}
-      finally{clearTimeout(tm);}
+      catch(e){
+        lastErr=Object.assign(new Error(e.name==='AbortError'?'timeout':'network'),{code:e.name==='AbortError'?'timeout':'network'});
+        clearTimeout(tm);
+        const next=(store.get('pf_ai_cands',[])||[]).find(n=>!tried.has(n));
+        if(lastErr.code==='timeout'&&next){model=next;store.set('pf_ai_model',next);continue;}
+        throw lastErr;
+      }
+      clearTimeout(tm);
       if(r.status===404&&a===0){store.del('pf_ai_model');model=await this.pickModel(true);continue;}
-      if(!r.ok){let m='';try{m=(await r.json()).error.message;}catch{}throw Object.assign(new Error(m||'http '+r.status),{status:r.status});}
+      if(!r.ok){
+        let m='';try{m=(await r.json()).error.message;}catch{}
+        if(r.status===400&&think&&tc&&/think/i.test(m)){think=false;tried.delete(model);continue;}
+        const next=(store.get('pf_ai_cands',[])||[]).find(n=>!tried.has(n));
+        if((r.status===429||r.status>=500)&&next){model=next;continue;}
+        throw Object.assign(new Error(m||'http '+r.status),{status:r.status});
+      }
+      this.last=model;
       const j=await r.json(),c=(j.candidates||[])[0];
       const txt=((c&&c.content&&c.content.parts)||[]).map(p=>p.text||'').join('');
       if(!txt)throw Object.assign(new Error('vazio'),{code:'empty',block:j.promptFeedback&&j.promptFeedback.blockReason});
       if(!json)return txt;
       return looseJson(txt);
     }
+    throw lastErr||Object.assign(new Error('timeout'),{code:'timeout'});
   }
 };
 function looseJson(t){
@@ -3431,7 +3452,7 @@ function looseJson(t){
 function aiErrMsg(e){
   const s=e&&e.status,m=String((e&&e.message)||'');
   if(e&&(e.code==='network'||!navigator.onLine))return 'Sem conexão com a IA agora.';
-  if(e&&e.code==='timeout')return 'A IA demorou demais para responder.';
+  if(e&&e.code==='timeout')return 'A IA demorou demais para responder. O serviço gratuito do Google pode estar lento agora: tente de novo em 1 minuto.';
   if(s===400&&/api key|API_KEY/i.test(m))return 'A chave da IA é inválida. Confira em ⚙️.';
   if(s===400&&/location|region|country/i.test(m))return 'A IA do Google não está disponível para esta conta/região.';
   if(s===401||s===403)return 'A chave da IA foi recusada (pode estar restrita ou desativada). Confira em ⚙️.';
@@ -3798,12 +3819,13 @@ function aiSetup(){
 }
 async function aiKeyTest(btn){
   const msg=elx('ai-kmsg');const say=(t,ok)=>{if(msg){msg.textContent=t;msg.style.color=ok?'var(--income)':'';}};
-  btn&&(btn.disabled=true);say('Testando…',true);
+  btn&&(btn.disabled=true);say('Testando… pode levar alguns segundos.',true);
   try{
     store.del('pf_ai_model');const model=await AI.pickModel(true);
-    const r=await AI.gen([{text:'Responda {"ok":true}'}],{timeout:30000});
+    const r=await AI.gen([{text:'Responda {"ok":true}'}],{timeout:45000});
+    const used=AI.last||model;store.set('pf_ai_model',used);
     if(!r||r.ok!==true)throw Object.assign(new Error('json'),{code:'json'});
-    say(`Tudo certo! Conectado ao ${model}. ✓`,true);setTimeout(()=>{closeSheet();render();},900);
+    say(`Tudo certo! Conectado ao ${used}. ✓`,true);setTimeout(()=>{closeSheet();render();},900);
   }catch(e){console.warn(e);say(aiErrMsg(e));}
   finally{btn&&(btn.disabled=false);}
 }
