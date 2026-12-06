@@ -3395,8 +3395,9 @@ const AI={
     const j=await r.json();
     const ok=(j.models||[]).filter(m=>(m.supportedGenerationMethods||[]).includes('generateContent')).map(m=>String(m.name).replace(/^models\//,''));
     const ver=n=>{const m=n.match(/^gemini-(\d+(?:\.\d+)?)-flash$/);return m?parseFloat(m[1]):-1;};
-    const cands=[...ok.filter(n=>ver(n)>0).sort((a,b)=>ver(b)-ver(a)),...['gemini-2.5-flash','gemini-flash-latest','gemini-2.5-flash-lite'].filter(n=>ok.includes(n))];
-    store.set('pf_ai_cands',[...new Set(cands)].slice(0,4));
+    const verL=n=>{const m=n.match(/^gemini-(\d+(?:\.\d+)?)-flash-lite$/);return m?parseFloat(m[1]):-1;};
+    const cands=[...ok.filter(n=>ver(n)>0).sort((a,b)=>ver(b)-ver(a)),...['gemini-flash-latest','gemini-2.5-flash'].filter(n=>ok.includes(n)),...ok.filter(n=>verL(n)>0).sort((a,b)=>verL(b)-verL(a)),...(ok.includes('gemini-flash-lite-latest')?['gemini-flash-lite-latest']:[])];
+    store.set('pf_ai_cands',[...new Set(cands)].slice(0,7));
     pick=cands[0]
       ||(ok.includes('gemini-flash-latest')?'gemini-flash-latest':'')
       ||ok.find(n=>/^gemini-.*flash/.test(n)&&!/lite|live|tts|image|audio|embed|exp|preview/.test(n))
@@ -3408,7 +3409,8 @@ const AI={
     const tried=new Set();
     // pouco "raciocínio" interno = resposta rápida (ler um gasto não precisa de raciocínio longo)
     const thinkCfg=m=>/^gemini-2\.5/.test(m)?(/pro/.test(m)?null:{thinkingBudget:0}):/^gemini-(\d+)/.test(m)&&+m.match(/^gemini-(\d+)/)[1]>=3?{thinkingLevel:'low'}:null;
-    for(let a=0;a<4;a++){
+    const errs=[],retried=new Set();
+    for(let a=0;a<8;a++){
       tried.add(model);
       const body={contents:[...history,{role:'user',parts}],generationConfig:{temperature:.1}};
       if(json)body.generationConfig.responseMimeType='application/json';
@@ -3427,10 +3429,12 @@ const AI={
       if(r.status===404&&a===0){store.del('pf_ai_model');model=await this.pickModel(true);continue;}
       if(!r.ok){
         let m='';try{m=(await r.json()).error.message;}catch{}
+        errs.push(`${model}: ${r.status} ${m.slice(0,140)}`);console.warn('Gemini',model,r.status,m);
         if(r.status===400&&think&&tc&&/think/i.test(m)){think=false;tried.delete(model);continue;}
+        if(r.status>=500&&!retried.has(model)){retried.add(model);tried.delete(model);await new Promise(z=>setTimeout(z,1500));continue;}
         const next=(store.get('pf_ai_cands',[])||[]).find(n=>!tried.has(n));
-        if((r.status===429||r.status>=500)&&next){model=next;continue;}
-        throw Object.assign(new Error(m||'http '+r.status),{status:r.status});
+        if((r.status===429||r.status>=500||r.status===404)&&next){model=next;continue;}
+        throw Object.assign(new Error(m||'http '+r.status),{status:r.status,detail:errs.join(' | ')});
       }
       this.last=model;
       const j=await r.json(),c=(j.candidates||[])[0];
@@ -3807,7 +3811,7 @@ function aiSetup(){
    <div class="ai-status ${k?'on':''}">${k?`<b>IA conectada</b><span>Google Gemini${model?' · '+esc(model):''} · chave terminando em …${esc(k.slice(-4))}</span>`:`<b>Modo básico</b><span>Funciona sem internet para frases simples e lê fotos por OCR. Ligue a IA para entender tudo.</span>`}</div>
    ${k?'':`<ol class="ai-steps"><li>Abra o <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a> e entre com sua conta Google.</li><li>Toque em <b>Create API key / Criar chave de API</b>. É grátis.</li><li>Copie a chave, cole aqui e toque em <b>Conectar</b>.</li></ol>`}
    <div class="field"><label for="ai-key">${k?'Trocar a chave':'Chave da API do Gemini'}</label><input id="ai-key" class="input" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="${k?'Cole uma nova chave para trocar':'Cole a chave aqui (começa com AIza…)'}"></div>
-   <p id="ai-kmsg" class="err" role="alert"></p>
+   <p id="ai-kmsg" class="err" role="alert"></p><p id="ai-kdet" class="muted small" style="margin:-4px 0 10px;word-break:break-word;user-select:text"></p>
    <div class="two"><button class="btn primary" data-action="ai-key-save">${k?'Trocar e testar':'Conectar'}</button>${k?'<button class="btn ghost" data-action="ai-key-test">Testar</button>':'<span></span>'}</div>
    <div class="card cardx" style="margin-top:14px;padding:6px 14px">
     ${trow('Lançar automaticamente','Lança assim que entender. Você ainda pode desfazer ou editar na conversa. Desligado: confirma com 1 toque.','ai.auto',AIC().auto!==false)}
@@ -3826,7 +3830,7 @@ async function aiKeyTest(btn){
     const used=AI.last||model;store.set('pf_ai_model',used);
     if(!r||r.ok!==true)throw Object.assign(new Error('json'),{code:'json'});
     say(`Tudo certo! Conectado ao ${used}. ✓`,true);setTimeout(()=>{closeSheet();render();},900);
-  }catch(e){console.warn(e);say(aiErrMsg(e));}
+  }catch(e){console.warn(e);say(aiErrMsg(e));const d=elx('ai-kdet');if(d)d.textContent='Detalhe técnico: '+(e.detail||((e.status?e.status+' ':'')+(e.message||'')));}
   finally{btn&&(btn.disabled=false);}
 }
 Object.assign(actions,{
