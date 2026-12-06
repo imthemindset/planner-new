@@ -257,7 +257,7 @@ pre.code{background:rgba(148,163,184,.15);border-radius:12px;padding:12px;font-s
 /* =====================================================================
    0. CONFIGURAÇÃO E CONSTANTES
    ===================================================================== */
-const APP_VERSION='2.3';
+const APP_VERSION='2.4';
 const FB_VER='10.12.0';
 const firebaseConfig={
   apiKey:"AIzaSyCdLPPg0DNm99j5sL02QGONqa_LQZ4Ns7M",
@@ -3584,7 +3584,7 @@ async function aiProcess(text,files,am){
     }
   }
   if(!text&&!preps.length)return;
-  if(text&&!preps.length&&!/[?]|\b(quanto|qual|quais|quando|como|resumo|saldo|maior|menor|media|média|compar)/i.test(text)){
+  if(text&&!preps.length&&!aiIsQ(text)&&!/\b(maior|menor|media|média|compar)/i.test(text)){
     let v=[];try{v=parseVoice(text)||[];}catch(e){}
     const okAll=v.length&&v.every(it=>it&&it.amount>0&&it.category&&it.category!=='Outros'&&it.description&&norm(it.description)!==norm(it.category));
     if(okAll){
@@ -3994,6 +3994,181 @@ pageMedia=(orig=>function(){return `<div class="card"><h3>✨ Assistente IA</h3>
 .ai-mode .main{padding-bottom:0}
 @media(max-width:899px){.ai-mode .bottom,.ai-mode .fab-wrap{display:none!important}.ai-mode .main{padding-top:6px}}
 @media(min-width:900px){.ai-mode .fab-wrap{display:none!important}.ai-wrap{max-width:820px;margin:0 auto;min-height:calc(100vh - 56px)}.ai-back{display:none}}
+`;document.head.appendChild(st);})();
+
+/* =====================================================================
+   26. ASSISTENTE: relatórios por pergunta (datas, períodos, categorias)
+   A IA só traduz a pergunta em filtros; as contas são feitas aqui, com os dados reais.
+   ===================================================================== */
+const MES_N=['janeiro','fevereiro','marco','abril','maio','junho','julho','agosto','setembro','outubro','novembro','dezembro'];
+function qNorm(q){
+  const t=todayStr();
+  let from=/^\d{4}-\d{2}-\d{2}$/.test(String(q.from||''))?q.from:'',to=/^\d{4}-\d{2}-\d{2}$/.test(String(q.to||''))?q.to:'';
+  if(!from&&!to){const m=monthOf(t),R=fmRange(m);from=R.start;to=R.end;}
+  if(!from)from=to;if(!to)to=from;if(from>to)[from,to]=[to,from];
+  const type=['expense','income','investment'].includes(q.type)?q.type:'all';
+  const cats=allCatNames();const category=cats.find(c=>norm(c)===norm(q.category||''))||'';
+  return {label:String(q.label||'').slice(0,60),from,to,type,category,text:String(q.text||'').trim().slice(0,40),status:['paid','pending'].includes(q.status)?q.status:'all',groupBy:['day','category','month','none'].includes(q.groupBy)?q.groupBy:'none'};
+}
+function qRun(q){
+  const n=q.text?norm(q.text):'';
+  const list=state.tx.filter(t=>t.date>=q.from&&t.date<=q.to&&(q.type==='all'||t.type===q.type)&&(!q.category||t.category===q.category)&&(q.status==='all'||t.status===q.status)
+    &&(!n||(' '+norm(t.description)+' '+norm(t.category)+' '+norm((t.tags||[]).join(' '))+' '+norm(t.note||'')+' ').includes(n))).sort((a,b)=>a.date.localeCompare(b.date));
+  const s={income:0,expense:0,investment:0};list.forEach(t=>{s[t.type]+=t.amount;});
+  const main=q.type==='all'?null:q.type;
+  const byCat={};list.filter(t=>!main?t.type==='expense':t.type===main).forEach(t=>{byCat[t.category]=(byCat[t.category]||0)+t.amount;});
+  const byDay={},byMonth={};list.filter(t=>!main?t.type==='expense':t.type===main).forEach(t=>{byDay[t.date]=(byDay[t.date]||0)+t.amount;const mm=t.date.slice(0,7);byMonth[mm]=(byMonth[mm]||0)+t.amount;});
+  return {q,list,s,main,total:main?s[main]:s.expense,byCat,byDay,byMonth};
+}
+const periodTxt=q=>q.from===q.to?(q.from===todayStr()?'hoje':q.from===addDays(todayStr(),-1)?'ontem':fmtDate(q.from)):`${fmtDate(q.from)} a ${fmtDate(q.to)}`;
+const TWORD={expense:['gasto','gastos'],income:['recebimento','recebimentos'],investment:['aplicação','aplicações']};
+function qCardHtml(r,i,m){
+  const q=r.q,f=v=>brl(v),cnt=r.main?r.list.filter(t=>t.type===r.main).length:r.list.length;
+  const title=(q.label||(q.type==='expense'?'Gastos':q.type==='income'?'Recebimentos':q.type==='investment'?'Investimentos':'Movimentação'))+(q.category&&!norm(q.label).includes(norm(q.category))?' · '+q.category:'')+(q.text&&!norm(q.label).includes(norm(q.text))?` · “${q.text}”`:'');
+  let head;
+  if(r.main){
+    head=cnt?`<div class="rq-big ${r.main}">${f(r.total)}</div><div class="rq-sub">${cnt} ${TWORD[r.main][cnt>1?1:0]}${q.status==='pending'?' pendentes':''}</div>`
+      :`<div class="rq-none">Nenhum ${TWORD[r.main][0]}${q.category?' em '+esc(q.category):''}${q.text?` com “${esc(q.text)}”`:''} ${q.from===q.to?'nesse dia':'nesse período'}.</div>`;
+  }else{
+    head=r.list.length?`<div class="rq-grid"><div><small>Receitas</small><b class="income">${f(r.s.income)}</b></div><div><small>Despesas</small><b class="expense">${f(r.s.expense)}</b></div><div><small>Investido</small><b class="investment">${f(r.s.investment)}</b></div><div><small>Saldo</small><b>${f(r.s.income-r.s.expense-r.s.investment)}</b></div></div><div class="rq-sub">${r.list.length} lançamento${r.list.length>1?'s':''}</div>`
+      :`<div class="rq-none">Nenhum lançamento ${q.from===q.to?'nesse dia':'nesse período'}.</div>`;
+  }
+  const cats=Object.entries(r.byCat).sort((a,b)=>b[1]-a[1]),totC=cats.reduce((a,x)=>a+x[1],0)||1;
+  const catHtml=cats.length>1&&!q.category?`<div class="rq-sec">Por categoria</div>${cats.slice(0,6).map(([c,v])=>{const [ic,col]=catInfo(r.main||'expense',c);return `<div class="rq-bar"><span>${ic} ${esc(c)}</span><i><b style="width:${Math.max(3,v/totC*100)}%;background:${col}"></b></i><em>${f(v)}</em></div>`;}).join('')}`:'';
+  let grpHtml='';
+  if(q.groupBy==='day'||q.groupBy==='month'){
+    const src=q.groupBy==='day'?r.byDay:r.byMonth,ents=Object.entries(src).sort((a,b)=>a[0].localeCompare(b[0])),mx=Math.max(...ents.map(e=>e[1]),1);
+    if(ents.length>1)grpHtml=`<div class="rq-sec">Por ${q.groupBy==='day'?'dia':'mês'}</div>${ents.slice(-31).map(([k,v])=>`<div class="rq-bar"><span>${q.groupBy==='day'?shortDate(k):monthLabel(k)}</span><i><b style="width:${Math.max(3,v/mx*100)}%"></b></i><em>${f(v)}</em></div>`).join('')}`;
+  }
+  const shown=r.list.slice(-12).reverse();
+  const listHtml=r.list.length?`<div class="rq-sec">${r.list.length>12?'Últimos 12 de '+r.list.length:'Lançamentos'}</div>${shown.map(t=>{const sign=t.type==='income'?'+':t.type==='expense'?'−':'';return `<button class="rq-tx" data-action="edit" data-id="${esc(t.id)}"><span class="d">${shortDate(t.date)}</span><span class="n">${esc(t.description)}<small>${esc(t.category)}${t.status==='pending'?' · pendente':''}</small></span><b class="amt ${t.type}">${sign} ${f(t.amount)}</b></button>`;}).join('')}`:'';
+  return `<div class="rq-card"><div class="rq-top"><b>${esc(title)}</b><span>${esc(periodTxt(q))}</span></div>${head}${catHtml}${grpHtml}${listHtml}
+    ${r.list.length?`<button class="ai-lnk" data-action="rq-open" data-m="${m}" data-i="${i}">Ver em Lançamentos ›</button>`:''}</div>`;
+}
+function qCompareHtml(rs){
+  if(rs.length!==2)return '';
+  const [a,b]=rs;if(a.main!==b.main)return '';
+  const d=b.total-a.total,w=a.main?TWORD[a.main][1]:'gastos';
+  if(!a.total&&!b.total)return '';
+  return `<div class="rq-cmp">${d===0?`Os dois períodos tiveram o mesmo valor de ${w}.`:`${esc(b.q.label||periodTxt(b.q))} teve <b>${brl(Math.abs(d))}</b> ${d>0?'a mais':'a menos'} de ${w} que ${esc(a.q.label||periodTxt(a.q))}${a.total?` (${d>0?'+':'−'}${Math.abs(d/a.total*100).toFixed(0)}%)`:''}.`}</div>`;
+}
+// ---- interpretação local de perguntas (usada sem IA ou se ela falhar)
+function localDate(s,ref){
+  const t=parseYMD(ref||todayStr());let m;
+  s=norm(s);
+  if(/\banteontem\b/.test(s))return addDays(todayStr(),-2);
+  if(/\bontem\b/.test(s))return addDays(todayStr(),-1);
+  if(/\bhoje\b/.test(s))return todayStr();
+  if((m=s.match(/(\d{1,2})\s+(\d{1,2})(?:\s+(\d{2,4}))?/))&&+m[2]<=12){const y=m[3]?(m[3].length===2?2000+ +m[3]:+m[3]):t.getFullYear();return `${y}-${String(m[2]).padStart(2,'0')}-${String(m[1]).padStart(2,'0')}`;}
+  if((m=s.match(/(\d{1,2})\s+de\s+([a-z]+)(?:\s+de\s+(\d{4}))?/))){const mi=MES_N.findIndex(x=>x.startsWith(m[2].slice(0,3)));if(mi>=0)return `${m[3]||t.getFullYear()}-${String(mi+1).padStart(2,'0')}-${String(m[1]).padStart(2,'0')}`;}
+  if((m=s.match(/\bdia\s+(\d{1,2})\b/))||(m=s.match(/^\s*(\d{1,2})\s*$/))){return `${t.getFullYear()}-${String(t.getMonth()+1).padStart(2,'0')}-${String(m[1]).padStart(2,'0')}`;}
+  return '';
+}
+function localQueries(text){
+  const n=norm(text);if(!/(quanto|quais|qual|gastei|recebi|teve|tive|houve|alguma|algum|lista|relatorio|resumo|saldo|total|investi|apliquei)/.test(n))return null;
+  if(/\b\d+[\d.,]*\s*(reais|real|conto|pila)\b/.test(n)&&!/\?/.test(text))return null;
+  const type=/(recebi|receb|receita|entrou|entrada)/.test(n)?'income':/(investi|aplique|aplica|invest)/.test(n)?'investment':/(gastei|gasto|despesa|paguei|saiu|saida|compr)/.test(n)?'expense':'all';
+  const cat=allCatNames().find(c=>n.includes(norm(c)));
+  const base={type,category:cat||''};
+  const t=todayStr(),cm=monthOf(t);let m;
+  // entre X e Y
+  if((m=n.match(/entre\s+(?:o\s+)?(?:dia\s+)?(.+?)\s+e\s+(?:o\s+)?(?:dia\s+)?(.+?)(?:\s+(?:de|do|no|com|em)\s+[a-z]+.*)?$/))){
+    const a=localDate(m[1].length<=2?'dia '+m[1]:m[1]),b=localDate(m[2].length<=2?'dia '+m[2]:m[2]);if(a&&b)return [{...base,from:a,to:b,groupBy:'none'}];
+  }
+  // dia X e dia Y
+  const days=[...n.matchAll(/\bdia\s+(\d{1,2}(?:\s+\d{1,2})?(?:\s+de\s+[a-z]+)?)/g)].map(x=>localDate('dia '+x[1].replace(/^(\d+)\s+(\d+)$/,'$1 $2')));
+  const dd=[...n.matchAll(/\b(\d{1,2})\s+(\d{1,2})(?:\s+(\d{2,4}))?\b/g)].map(x=>localDate(x[0]));
+  const ds=[...new Set([...days,...dd].filter(Boolean))];
+  if(ds.length>=1&&ds.length<=4)return ds.map(d=>({...base,from:d,to:d,label:'Dia '+fmtDate(d)}));
+  if(/\b(ontem|anteontem|hoje)\b/.test(n)){const d=localDate(n);return [{...base,from:d,to:d}];}
+  if(/semana passada/.test(n)){const td=parseYMD(t),wd=td.getDay(),end=addDays(t,-wd-1),st=addDays(end,-6);return [{...base,from:st,to:end,groupBy:'day'}];}
+  if(/(esta|essa|nesta|nessa)\s+semana/.test(n)){const wd=parseYMD(t).getDay();return [{...base,from:addDays(t,-wd),to:t,groupBy:'day'}];}
+  if(/(ultimos|nos)\s+(\d+)\s+dias/.test(n)){const k=+n.match(/(ultimos|nos)\s+(\d+)\s+dias/)[2];return [{...base,from:addDays(t,-(k-1)),to:t,groupBy:k<=31?'day':'none'}];}
+  if(/mes passado/.test(n)){const R=fmRange(prevMonth(cm));return [{...base,from:R.start,to:R.end,label:monthLabel(prevMonth(cm))}];}
+  const mi=MES_N.findIndex(x=>new RegExp('\\b'+x+'\\b').test(n));
+  if(mi>=0){let y=+((n.match(/\b(20\d\d)\b/)||[])[1]||t.slice(0,4));let mm=`${y}-${String(mi+1).padStart(2,'0')}`;if(mm>cm&&!n.match(/\b20\d\d\b/))mm=`${y-1}-${String(mi+1).padStart(2,'0')}`;const R=fmRange(mm);return [{...base,from:R.start,to:R.end,label:monthLabel(mm)}];}
+  if(/\b(este|esse|neste|nesse|deste|desse)\s+ano\b/.test(n))return [{...base,from:t.slice(0,4)+'-01-01',to:t,groupBy:'month'}];
+  const R=fmRange(cm);return [{...base,from:R.start,to:R.end,label:monthLabel(cm)}];
+}
+function aiIsQ(text){
+  const n=norm(text);
+  return /\?/.test(text)||/^(quanto|quantos|quantas|quais|qual|quando|onde|como|tive|teve|houve|me (mostra|mostre|diga|fala|passa)|mostra|mostre|lista|liste|relatorio|resumo|saldo|total|compar)/.test(n)
+    ||/\b(alguma coisa|algo|algum gasto|quanto|quais|relatorio|extrato)\b/.test(n)||/\bentre (o )?dia\b/.test(n);
+}
+// ---- encaixe no fluxo do assistente
+const _aiSysR=aiSys;
+aiSys=function(){
+  return _aiSysR().replace('Responda SOMENTE com JSON: {"reply":"texto","items":[...]}',
+`Responda SOMENTE com JSON: {"reply":"texto","items":[...],"queries":[...]}
+PERGUNTAS SOBRE OS LANÇAMENTOS (relatórios): quando o usuário perguntar algo que dependa dos dados dele (quanto gastou/recebeu, se gastou algo em um dia, o que gastou em uma categoria, entre datas, comparar dias/meses, maiores gastos, contas pendentes etc.), NÃO calcule e NÃO escreva valores. Em vez disso, preencha "queries" e o app calcula com os dados reais e mostra o relatório. Cada query: {"label":"título curto, ex.: Dia 03/12","from":"AAAA-MM-DD","to":"AAAA-MM-DD","type":"expense|income|investment|all","category":"categoria exata ou vazio","text":"palavra para buscar na descrição (ex.: uber, ifood) ou vazio","status":"paid|pending|all","groupBy":"none|day|category|month"}.
+- Um dia: from = to = o dia. "dia 3 e dia 10": duas queries (uma por dia). "entre dia 1 e 15": uma query com from/to. "semana passada": segunda a domingo anteriores. "mês passado", "em novembro", "este ano": o período inteiro. Sem ano: o mais recente que já passou.
+- Para comparar períodos, crie uma query por período, na ordem citada.
+- Períodos longos: groupBy "day" (até 31 dias) ou "month". Para "em que gastei mais": groupBy "category".
+- "contas a pagar", "o que está pendente": type expense, status pending, de hoje até 30 dias à frente (ou o período dito).
+- O reply, nesse caso, é só uma frase curta de introdução SEM números (ex.: "Aqui está o que encontrei:"). Os números aparecem no relatório.
+- Perguntas de opinião/conselho (ex.: "estou gastando muito?") podem ser respondidas no reply usando o RESUMO, e você pode incluir queries para mostrar os dados.`).replace('Se for pergunta, responda com números do RESUMO no formato R$ 1.234,56 e sem inventar.','Se for pergunta sobre os dados, use "queries" (veja acima) e não escreva números no reply.');
+};
+// a IA devolve "queries": calcular e guardar no histórico da mensagem
+const _aiProcessR=aiProcess;
+aiProcess=async function(text,files,am){
+  // sem IA (ou sem internet): tenta entender a pergunta localmente
+  if(text&&!files.length&&aiIsQ(text)&&(!AI.on()||!navigator.onLine)){
+    const lq=localQueries(text)||[{type:'all'}];am.queries=lq.map(qNorm);am.text='Aqui está o que encontrei:';am.src='local';return;
+  }
+  const res=await _aiProcessR(text,files,am);
+  if(am._q&&am._q.length){am.queries=am._q.map(qNorm).slice(0,6);delete am._q;if(!am.text||/Não encontrei nenhum valor/.test(am.text))am.text='Aqui está o que encontrei:';}
+  else if(am.src==='local'&&text&&!files.length&&aiIsQ(text)){const lq=localQueries(text)||[{type:'all'}];am.items=[];am.queries=lq.map(qNorm);am.text='Aqui está o que encontrei:';am.note='';}
+  return res;
+};
+// captura o campo "queries" da resposta da IA sem mexer no resto do fluxo
+const _genR=AI.gen.bind(AI);
+AI.gen=async function(parts,opts={}){
+  const r=await _genR(parts,opts);
+  if(r&&typeof r==='object'&&Array.isArray(r.queries)&&r.queries.length&&AIS.msgs.length){const am=AIS.msgs[AIS.msgs.length-1];if(am&&am.role==='ai')am._q=r.queries.filter(q=>q&&typeof q==='object');}
+  return r;
+};
+// relatório sempre recalculado com os dados atuais na hora de mostrar
+const _aiMsgHtmlR=aiMsgHtml;
+aiMsgHtml=function(msg,m){
+  let h=_aiMsgHtmlR(msg,m);
+  if(msg.role==='ai'&&msg.queries&&msg.queries.length&&!msg.busy){
+    const rs=msg.queries.map(qRun);
+    const add=rs.map((r,i)=>qCardHtml(r,i,m)).join('')+qCompareHtml(rs);
+    h=h.replace(/<\/div><\/div>$/,add+'</div></div>');
+  }
+  return h;
+};
+actions['rq-open']=el=>{
+  const q=(AIS.msgs[+el.dataset.m]||{}).queries?.[+el.dataset.i];if(!q)return;
+  state.filters={...state.filters,q:q.text||'',type:q.type==='all'?'':q.type,cat:q.category||'',status:q.status==='all'?'':q.status,period:'custom',from:q.from,to:q.to,open:true};
+  state.txLimit=200;state.view='tx';render();window.scrollTo(0,0);
+};
+AI_SUGS.splice(6,1,'Quanto gastei este mês?','Gastei algo ontem?','Quanto recebi em novembro?','Gastos entre dia 1 e 15');
+(()=>{const st=document.createElement('style');st.textContent=`
+.rq-card{border-radius:18px;background:var(--card);border:1px solid var(--line);padding:14px;box-shadow:var(--shadow)}
+.rq-top{display:flex;justify-content:space-between;gap:10px;align-items:baseline;margin-bottom:8px}
+.rq-top b{font-size:15px}.rq-top span{font-size:12.5px;color:var(--muted);white-space:nowrap}
+.rq-big{font-size:28px;font-weight:800;letter-spacing:-.02em}
+.rq-sub{font-size:12.5px;color:var(--muted);margin-top:2px}
+.rq-none{font-size:14.5px;padding:6px 0;color:var(--muted)}
+.rq-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.rq-grid div{padding:10px 12px;border-radius:14px;background:rgba(148,163,184,.08)}
+.rq-grid small{display:block;font-size:11.5px;color:var(--muted);font-weight:700}.rq-grid b{font-size:16px}
+.rq-grid .income{color:var(--income)}.rq-grid .expense{color:var(--expense)}.rq-grid .investment{color:var(--invest)}
+.rq-sec{font-size:11.5px;font-weight:800;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);margin:14px 0 8px}
+.rq-bar{display:grid;grid-template-columns:minmax(0,1.2fr) 1fr auto;gap:10px;align-items:center;font-size:13px;margin-bottom:7px}
+.rq-bar span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rq-bar i{height:8px;border-radius:99px;background:rgba(148,163,184,.18);overflow:hidden;display:block}
+.rq-bar i b{display:block;height:100%;border-radius:99px;background:var(--grad)}
+.rq-bar em{font-style:normal;font-weight:700;white-space:nowrap}
+.rq-tx{display:flex;align-items:center;gap:10px;width:100%;text-align:left;padding:8px 2px;border-bottom:1px solid var(--line)}
+.rq-tx:last-of-type{border-bottom:0}
+.rq-tx .d{font-size:12px;color:var(--muted);width:42px;flex:none}
+.rq-tx .n{flex:1;min-width:0;font-weight:600;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rq-tx .n small{display:block;font-weight:500;font-size:11.5px;color:var(--muted)}
+.rq-tx .amt{font-size:14px}
+.rq-card .ai-lnk{margin-top:8px}
+.rq-cmp{padding:12px 14px;border-radius:16px;background:linear-gradient(135deg,rgba(99,102,241,.14),rgba(217,70,239,.10));font-size:14px;line-height:1.45}
 `;document.head.appendChild(st);})();
 
 boot();
