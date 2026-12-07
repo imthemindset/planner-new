@@ -4481,18 +4481,8 @@ viewHome=(orig=>function(){
    31. ABA CARTÃO: compras do mês ficam pendentes na fatura; ao pagar a fatura, tudo vira pago
    ===================================================================== */
 ICONS.card='<rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="M2.5 10h19M6.5 15h4"/>';
-NAV.splice(NAV.findIndex(n=>n.v==='tx')+1,0,{v:'card',i:'card',l:'Cartão'});
-// barra de baixo no celular: Início, Lançamentos, +, Cartão, Relatórios (Metas abre pelo Início e pelo menu lateral)
-buildShell=(orig=>function(){
-  orig();
-  const pick=v=>{const n=NAV.find(x=>x.v===v);return `<button class="nav-btn" data-view="${n.v}">${ico(n.i)}<span>${n.l}</span></button>`;};
-  $('#bottom').innerHTML=pick('home')+pick('tx')+'<div></div>'+pick('card')+pick('reports');
-})(buildShell);
-viewHome=(orig=>function(){
-  let h=orig();
-  if(state.tx.length)h+=`<button class="rp-link" data-view="goals">${ico('target')}<span><b>Metas</b><small>Objetivos, aportes e prazos</small></span>${ico('chevR')}</button>`;
-  return h;
-})(viewHome);
+// O cartão fica dentro da aba Lançamentos (chave no topo), não no menu
+state.txTab=state.txTab||'all';
 
 const isCard=id=>S().cards.some(c=>c.id===id);
 // Cartão principal: recebe as compras ditas só “no crédito”, sem dizer qual cartão
@@ -4585,7 +4575,18 @@ viewCard=(orig=>function(){
    <p class="muted small">⭐ Cartão principal: recebe as compras lançadas só como “Crédito”, sem escolher o cartão. Troque em Editar cartão.</p></section>`;
   return h;
 })(viewCard);
-extraViews.card=()=>viewCard();
+const CARD_HEAD=()=>`${banner()}${topbar('Cartão de crédito','Compras do mês ficam pendentes até você pagar a fatura',false)}`;
+const txSeg=()=>`<div class="seg tx-seg">${[['all','Lançamentos'],['card','💳 Cartão de crédito']].map(([v,l])=>`<button class="${state.txTab===v?'on':''}" data-action="tx-tab" data-v="${v}">${l}</button>`).join('')}</div>`;
+const _viewTxAll=viewTx;
+viewTx=function(){
+  if(state.txTab==='card'){
+    const h=viewCard(),hd=CARD_HEAD(),body=h.startsWith(hd)?h.slice(hd.length):h;
+    return `${banner()}${topbar('Lançamentos','Compras no cartão ficam pendentes até você pagar a fatura',false)}${txSeg()}${body}`;
+  }
+  return _viewTxAll().replace(/(<\/header>)/,'$1'+txSeg());
+};
+renderTxList=(orig=>function(){if(state.view==='tx'&&state.txTab==='card')return;return orig();})(renderTxList);
+actions['tx-tab']=el=>{state.txTab=el.dataset.v;state.cardOff=0;render();window.scrollTo(0,0);};
 // limite usado também conta compras no crédito sem cartão escolhido (quando só há um cartão)
 cardInfo=function(c){
   const pend=state.tx.filter(t=>t.type==='expense'&&t.status==='pending'&&(txCard(t)||{}).id===c.id);
@@ -4634,7 +4635,7 @@ actions['card-save']=async function(el){
   if(id)S().cards=S().cards.map(c=>c.id===id?{...c,...o}:c);else{id=uid();S().cards.push({id,...o});}
   if(main)S().cards=S().cards.map(c=>({...c,main:c.id===id}));
   else if(S().cards.find(c=>c.id===id).main)S().cards=S().cards.map(c=>c.id===id?{...c,main:false}:c);
-  if(state.view==='card')state.cardSel=id;state.cardOff=0;
+  if(state.view==='tx'&&state.txTab==='card'){state.cardSel=id;state.cardOff=0;}
   closeSheet();await saveSettings();render();toast('Cartão salvo ✓');
 };
 (()=>{const st=document.createElement('style');st.textContent=`
@@ -4647,6 +4648,9 @@ actions['card-save']=async function(el){
 .cc-main{display:flex;gap:10px;align-items:flex-start;margin:4px 0 14px;cursor:pointer}
 .cc-main input{width:20px;height:20px;margin-top:2px;flex:none;accent-color:var(--brand)}
 .cc-main small{display:block;font-size:12px;margin-top:2px}
+.tx-seg{margin:4px 0 14px}
+.tx-seg button{font-size:14px}
+.tx-seg+.chips{margin-top:6px!important}
 .cc-hero .cc-top{display:flex;align-items:center;justify-content:space-between;gap:10px}
 .cc-st{font-size:12px;font-weight:800;padding:4px 10px;border-radius:999px;background:rgba(255,255,255,.2);white-space:nowrap}
 .cc-st.paid{background:rgba(16,185,129,.9);color:#fff}
