@@ -20,6 +20,25 @@ const addDays = (d, n) => { const x = new Date(d + 'T12:00:00Z'); x.setUTCDate(x
 const br = d => d.slice(8, 10) + '/' + d.slice(5, 7);
 const hourOf = (v, def) => { const h = parseInt(String(v ?? '').split(':')[0], 10); return isNaN(h) ? def : h; };
 
+// Compras no cartão de crédito: em vez de cada compra, avisa a fatura (no dia do vencimento)
+const pad2 = n => String(n).padStart(2, '0');
+const clampN = (n, a, b) => Math.min(b, Math.max(a, n));
+function addMonths(s, n) { const [y, m, d] = s.split('-').map(Number), t = new Date(Date.UTC(y, m - 1 + n, 1)), dim = new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth() + 1, 0)).getUTCDate(); return `${t.getUTCFullYear()}-${pad2(t.getUTCMonth() + 1)}-${pad2(Math.min(d, dim))}`; }
+function cardInvoices(tx, cards) {
+  if (!cards || !cards.length) return tx;
+  const main = cards.find(c => c.main) || cards[0], out = [], inv = new Map();
+  for (const t of tx) {
+    const c = t.accountId ? cards.find(x => x.id === t.accountId) : (t.payment === 'Crédito' && t.type === 'expense' ? main : null);
+    if (!c || t.status !== 'pending' || t.type === 'investment') { out.push(t); continue; }
+    const cl = clampN(+c.closing || 28, 1, 28), dd = clampN(+c.due || 5, 1, 28), d = String(t.date).slice(0, 10);
+    let close = `${d.slice(0, 7)}-${pad2(cl)}`; if (d > close) close = addMonths(close, 1);
+    let due = `${close.slice(0, 7)}-${pad2(dd)}`; if (dd <= cl) due = addMonths(due, 1);
+    const k = c.id + '|' + close, o = inv.get(k) || { type: 'expense', status: 'pending', date: due, description: `Fatura ${c.name}`, amount: 0 };
+    o.amount += t.type === 'income' ? -(+t.amount || 0) : (+t.amount || 0); inv.set(k, o);
+  }
+  inv.forEach(o => { if (o.amount > 0) out.push(o); });
+  return out;
+}
 function billsMsg(tx, today, days) {
   const lim = addDays(today, days);
   const due = tx.filter(t => t.type !== 'income' && t.status === 'pending' && t.date <= lim).sort((a, b) => a.date.localeCompare(b.date));
@@ -67,7 +86,7 @@ for (const doc of settings.docs) {
   const tx = (await db.collection('transactions').where('userId', '==', uid).get()).docs.map(d => d.data());
   const msgs = [];
   for (const k of due) {
-    const m = k === 'bills' ? billsMsg(tx, now.date, n.billsDays || 3) : k === 'daily' ? dayMsg(tx, now.date) : weekMsg(tx, now.date);
+    const m = k === 'bills' ? billsMsg(cardInvoices(tx, st.cards), now.date, n.billsDays || 3) : k === 'daily' ? dayMsg(tx, now.date) : weekMsg(tx, now.date);
     if (m) msgs.push(m);
     log[k] = now.date;
   }
