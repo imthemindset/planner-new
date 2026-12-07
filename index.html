@@ -4477,6 +4477,145 @@ viewHome=(orig=>function(){
   return orig().replace(/Despesas e investimentos já passam das receitas do mês em <b>R\$\s0,00<\/b>/,state.tx.some(t=>monthOf(t.date)===state.month)?'Receitas e despesas empatadas neste mês':'Nenhum lançamento neste mês ainda');
 })(viewHome);
 
+/* =====================================================================
+   31. ABA CARTÃO: compras do mês ficam pendentes na fatura; ao pagar a fatura, tudo vira pago
+   ===================================================================== */
+ICONS.card='<rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="M2.5 10h19M6.5 15h4"/>';
+NAV.splice(NAV.findIndex(n=>n.v==='tx')+1,0,{v:'card',i:'card',l:'Cartão'});
+// barra de baixo no celular: Início, Lançamentos, +, Cartão, Relatórios (Metas abre pelo Início e pelo menu lateral)
+buildShell=(orig=>function(){
+  orig();
+  const pick=v=>{const n=NAV.find(x=>x.v===v);return `<button class="nav-btn" data-view="${n.v}">${ico(n.i)}<span>${n.l}</span></button>`;};
+  $('#bottom').innerHTML=pick('home')+pick('tx')+'<div></div>'+pick('card')+pick('reports');
+})(buildShell);
+viewHome=(orig=>function(){
+  let h=orig();
+  if(state.tx.length)h+=`<button class="rp-link" data-view="goals">${ico('target')}<span><b>Metas</b><small>Objetivos, aportes e prazos</small></span>${ico('chevR')}</button>`;
+  return h;
+})(viewHome);
+
+const isCard=id=>S().cards.some(c=>c.id===id);
+// Compra no crédito sem cartão escolhido conta no cartão quando só existe um cartão cadastrado
+function txCard(t){
+  if(t.accountId)return S().cards.find(c=>c.id===t.accountId)||null;
+  if(t.payment==='Crédito'&&t.type==='expense'&&S().cards.length===1)return S().cards[0];
+  return null;
+}
+// Fatura: vai do dia seguinte ao fechamento anterior até o dia do fechamento
+function invClose(c,date){
+  const cl=clamp(Number(c.closing)||28,1,28);let close=`${date.slice(0,7)}-${pad(cl)}`;
+  if(date>close)close=addMonths(close,1);return close;
+}
+function invoice(c,off=0){
+  const today=todayStr(),close=addMonths(invClose(c,today),off),cl=clamp(Number(c.closing)||28,1,28),dd=clamp(Number(c.due)||5,1,28);
+  const start=addDays(addMonths(close,-1),1);let due=`${close.slice(0,7)}-${pad(dd)}`;if(dd<=cl)due=addMonths(due,1);
+  const items=state.tx.filter(t=>t.date>=start&&t.date<=close&&t.type!=='investment'&&(txCard(t)||{}).id===c.id)
+    .sort((a,b)=>b.date.localeCompare(a.date)||String(b.createdAt||'').localeCompare(String(a.createdAt||'')));
+  const val=t=>t.type==='income'?-t.amount:t.amount;
+  const total=round2(items.reduce((s,t)=>s+val(t),0)),pend=items.filter(t=>t.status==='pending'),open=round2(pend.reduce((s,t)=>s+val(t),0));
+  const rec=(c.paid||{})[close]||null;
+  const status=rec&&!pend.length?'paid':today<=close?'open':today>due?'late':'closed';
+  return {close,start,due,items,total,pend,open,rec,status};
+}
+
+// Toda despesa nova no cartão entra como pendente (até a fatura ser paga)
+const _addTxCard=DB.addTx.bind(DB);
+DB.addTx=async function(list){
+  list=list.map(t=>{
+    const c=txCard(t);if(!c||t.type!=='expense')return t;
+    const o={...t,accountId:t.accountId||c.id};
+    if(!(c.paid||{})[invClose(c,String(t.date).slice(0,10))])o.status='pending';
+    return o;
+  });
+  return _addTxCard(list);
+};
+// No formulário: escolher um cartão já marca “Pendente”; escolher “Crédito” com um só cartão já escolhe o cartão
+document.addEventListener('change',e=>{
+  const el=e.target;if(!formState||!el.closest||!el.closest('#sheet'))return;
+  const setPend=()=>{if(formState.type!=='expense')return;formState.status='pending';$$('#ff-status button').forEach(b=>b.classList.toggle('on',b.dataset.v==='pending'));};
+  if(el.id==='ff-acc'&&isCard(el.value)){setPend();const p=$('#ff-pay');if(p&&!p.value)p.value='Crédito';}
+  if(el.id==='ff-pay'&&el.value==='Crédito'&&S().cards.length===1){const a=$('#ff-acc');if(a&&!a.value)a.value=S().cards[0].id;setPend();}
+});
+
+state.cardSel=state.cardSel||null;state.cardOff=0;
+const INV_ST={open:['Aberta','open'],closed:['Fechada','closed'],late:['Vencida','late'],paid:['Paga ✓','paid']};
+function viewCard(){
+  const cards=S().cards;
+  const head=`${banner()}${topbar('Cartão de crédito','Compras do mês ficam pendentes até você pagar a fatura',false)}`;
+  if(!cards.length)return head+`<div class="card empty" style="margin-top:14px"><div style="font-size:44px">💳</div><h3>Cadastre seu cartão</h3><p class="muted">Informe o limite e os dias de fechamento e vencimento. Depois, cada compra no cartão cai na fatura certa e fica pendente até você pagar.</p><button class="btn primary" data-action="card-new">+ Novo cartão</button></div>`;
+  let c=cards.find(x=>x.id===state.cardSel)||cards[0];state.cardSel=c.id;
+  const iv=invoice(c,state.cardOff),info=cardInfo(c),[stl,stc]=INV_ST[iv.status];
+  const label=`Fatura de ${monthLabel(iv.due.slice(0,7)).toLowerCase()}`;
+  const chips=cards.length>1?`<div class="chips" style="margin:14px 0 0">${cards.map(x=>`<button class="chip ${x.id===c.id?'on':''}" data-action="cc-sel" data-id="${esc(x.id)}">💳 ${esc(x.name)}</button>`).join('')}</div>`:'';
+  const payBtn=iv.status==='paid'
+    ?`<button class="btn ghost block" data-action="cc-unpay" data-close="${iv.close}">Desfazer pagamento da fatura</button>`
+    :iv.pend.length?`<button class="btn primary block cc-pay" data-action="cc-pay" data-close="${iv.close}">✓ Marcar fatura como paga · ${brl(iv.open)}</button>`:'';
+  const list=iv.items.length?iv.items.map(t=>txRow(t,true)).join(''):miniEmpty('Nenhuma compra nesta fatura',iv.status==='open'?'Lance uma compra no cartão e ela aparece aqui como pendente.':'Não há lançamentos neste período.');
+  return head+chips+`
+  <section class="hero cc-hero"><div class="cc-top"><div class="cap">${esc(c.name)} · ${label}</div><span class="cc-st ${stc}">${stl}</span></div>
+    <div class="big" data-count="${iv.total}">${brl(iv.total)}</div>
+    <div class="daily">Fecha em <b>${fmtDate(iv.close)}</b> · vence em <b>${fmtDate(iv.due)}</b>${iv.rec?` · paga em ${fmtDate(iv.rec.at)}`:''}</div>
+    <div class="pills"><span class="pill">${iv.items.length} lançamento${iv.items.length===1?'':'s'}</span>${iv.pend.length&&iv.status!=='paid'?`<span class="pill">⏳ Pendente ${brl(iv.open)}</span>`:''}</div></section>
+  <div class="cc-nav"><button class="icon-btn" data-action="cc-prev" aria-label="Fatura anterior">${ico('chevL')}</button><b>${label}</b><button class="icon-btn" data-action="cc-next" aria-label="Próxima fatura">${ico('chevR')}</button></div>
+  ${state.cardOff?`<button class="btn ghost block" style="margin-bottom:12px" data-action="cc-today">Voltar para a fatura atual</button>`:''}
+  ${payBtn}
+  <div class="grid g2" style="margin-top:14px">
+    <section class="card"><div class="row-between"><h3 style="margin:0">Compras da fatura</h3><button class="btn ghost" style="min-height:36px;padding:0 12px" data-action="cc-add" data-id="${esc(c.id)}">+ Compra</button></div><div style="margin-top:8px">${list}</div></section>
+    <section class="card"><h3>Limite</h3><div class="bar ${info.pct>=100?'bad':info.pct>=80?'warn':''}" style="margin:8px 0"><i data-w="${Math.min(100,info.pct)}"></i></div>
+      <div class="row-between small"><span class="muted">Usado (inclui parcelas futuras)</span><b>${brl(info.used)}</b></div>
+      <div class="row-between small" style="margin-top:6px"><span class="muted">Disponível</span><b>${brl(info.avail)}</b></div>
+      <div class="row-between small" style="margin-top:6px"><span class="muted">Limite total</span><b>${brl(c.limit)}</b></div>
+      <p class="muted small">Fecha todo dia ${c.closing} · vence todo dia ${c.due}</p>
+      <button class="btn ghost block" data-action="card-edit" data-id="${esc(c.id)}">Editar cartão</button>
+      <button class="btn ghost block" style="margin-top:8px" data-action="card-new">+ Novo cartão</button></section>
+  </div>`;
+}
+extraViews.card=viewCard;
+// limite usado também conta compras no crédito sem cartão escolhido (quando só há um cartão)
+cardInfo=function(c){
+  const pend=state.tx.filter(t=>t.type==='expense'&&t.status==='pending'&&(txCard(t)||{}).id===c.id);
+  const used=round2(pend.reduce((a,t)=>a+t.amount,0)),iv=invoice(c,0),lim=Number(c.limit)||0;
+  return {used,inv:iv.open,avail:round2(lim-used),pct:lim>0?used/lim*100:0};
+};
+
+Object.assign(actions,{
+  'cc-sel'(el){state.cardSel=el.dataset.id;state.cardOff=0;render();},
+  'cc-prev'(){state.cardOff--;render();},
+  'cc-next'(){state.cardOff++;render();},
+  'cc-today'(){state.cardOff=0;render();},
+  'cc-add'(el){openTxForm({tx:{type:'expense',accountId:el.dataset.id,payment:'Crédito',status:'pending',date:todayStr()}});},
+  async 'cc-pay'(el){
+    const c=S().cards.find(x=>x.id===state.cardSel);if(!c)return;
+    const iv=invoice(c,state.cardOff);if(!iv.pend.length)return;
+    const early=iv.status==='open'?' A fatura ainda está aberta: compras lançadas depois disso nesta fatura entram já como pagas.':'';
+    if(!await confirmSheet('Pagar fatura',`Marcar as ${iv.pend.length} compra${iv.pend.length>1?'s':''} da fatura de ${monthLabel(iv.due.slice(0,7)).toLowerCase()} (${brl(iv.open)}) como pagas?${early}`,'Marcar como paga'))return;
+    const ids=iv.pend.filter(t=>t.accountId).map(t=>t.id),loose=iv.pend.filter(t=>!t.accountId).map(t=>t.id),all=[...ids,...loose];
+    el.disabled=true;
+    const ok=await safe(async()=>{if(ids.length)await DB.updMany(ids,{status:'paid'});if(loose.length)await DB.updMany(loose,{status:'paid',accountId:c.id});});
+    el.disabled=false;if(!ok)return;
+    c.paid={...(c.paid||{}),[iv.close]:{at:todayStr(),amount:iv.open,ids:all}};await saveSettings(false);render();
+    toast('Fatura paga ✓','Desfazer',()=>actions['cc-unpay']({dataset:{close:iv.close}},true));
+  },
+  async 'cc-unpay'(el,quick){quick=quick===true;
+    const c=S().cards.find(x=>x.id===state.cardSel);if(!c||!c.paid||!c.paid[el.dataset.close])return;
+    if(!quick&&!await confirmSheet('Desfazer pagamento','As compras desta fatura voltam a ficar pendentes.','Desfazer'))return;
+    const rec=c.paid[el.dataset.close],ids=(rec.ids||[]).filter(id=>state.tx.some(t=>t.id===id));
+    if(ids.length&&!await safe(()=>DB.updMany(ids,{status:'pending'})))return;
+    const p={...c.paid};delete p[el.dataset.close];c.paid=p;await saveSettings(false);render();toast('Pagamento da fatura desfeito.');
+  }
+});
+
+(()=>{const st=document.createElement('style');st.textContent=`
+.cc-hero .cc-top{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.cc-st{font-size:12px;font-weight:800;padding:4px 10px;border-radius:999px;background:rgba(255,255,255,.2);white-space:nowrap}
+.cc-st.paid{background:rgba(16,185,129,.9);color:#fff}
+.cc-st.late{background:rgba(244,63,94,.95);color:#fff}
+.cc-st.closed{background:rgba(245,158,11,.95);color:#fff}
+.cc-nav{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:14px 0 12px}
+.cc-nav b{flex:1;text-align:center;font-size:15px}
+.cc-pay{min-height:54px;font-size:16px}
+`;document.head.appendChild(st);})();
+
 boot();
 </script>
 </body>
