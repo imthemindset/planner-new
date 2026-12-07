@@ -1,0 +1,32 @@
+name: Manter tarefas automáticas ativas
+# O GitHub pausa as tarefas agendadas de repositórios públicos depois de 60 dias sem atividade.
+# Esta tarefa roda 2x por mês: registra a data num arquivo de controle (conta como atividade)
+# e reativa as tarefas de notificações e backup. Não mexe no app nem nos dados.
+on:
+  schedule:
+    - cron: '41 14 1,15 * *'   # dias 1 e 15, às 11h41 (Brasília)
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: write
+jobs:
+  manter:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Registrar atividade
+        run: |
+          date -u '+%Y-%m-%dT%H:%M:%SZ' > .github/keepalive.txt
+          git config user.name 'plannc-bot'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add .github/keepalive.txt
+          git commit -m 'Manter tarefas automáticas ativas [skip ci]' || exit 0
+          git pull --rebase origin main && git push origin HEAD:main
+      - name: Reativar tarefas agendadas
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for wf in notificacoes.yml backup.yml keepalive.yml; do
+            gh api -X PUT "repos/${{ github.repository }}/actions/workflows/$wf/enable" && echo "ativa: $wf" || echo "não consegui reativar $wf"
+          done
