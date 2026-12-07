@@ -4695,6 +4695,14 @@ NÃO inclua: pagamento da fatura anterior ("pagamento recebido/efetuado"), saldo
 Responda SOMENTE com JSON: {"due":"AAAA-MM-DD ou vazio","items":[{"date":"AAAA-MM-DD","description":"nome curto do estabelecimento","amount":número positivo,"refund":true se for estorno/crédito/reembolso,"installment":"3/10" se for parcela ou vazio,"category":"uma de: ${activeCats('expense').join(', ')}"}]}
 Datas sem ano: use o ano que deixa a data até ${fmtDate(iv.close)}. Em parcelas, a data é a da compra original. Valores com ponto de milhar e vírgula decimal (1.234,56 = 1234.56).`;
 }
+function instOf(t){
+  if(t.installment&&t.installment.n&&t.installment.of)return {n:+t.installment.n,of:+t.installment.of};
+  const m=String(t.description||'').match(/\((\d{1,2})\/(\d{1,2})\)\s*$/);return m?{n:+m[1],of:+m[2]}:null;
+}
+const cxBase=d=>String(d).replace(/\s*\(\d{1,2}\/\d{1,2}\)\s*$/,'').trim();
+const cxSim=(a,b)=>{const x=norm(cxBase(a)).split(' ').filter(w=>w.length>2),y=new Set(norm(cxBase(b)).split(' ').filter(w=>w.length>2));return !x.length||!y.size||x.some(w=>y.has(w));};
+// já existe essa parcela neste cartão? (mesmo nº/total, valor parecido e nome parecido)
+const cxHasInst=(c,amount,n,of,desc)=>state.tx.some(t=>{const x=instOf(t);return x&&x.n===n&&x.of===of&&(txCard(t)||{}).id===c.id&&Math.abs(t.amount-amount)<=.05&&cxSim(t.description,desc);});
 function cxClampDate(d,iv){return !d||d<iv.start?iv.start:d>iv.close?iv.close:d;}
 function cxFinish(raw,c,iv){
   CX.items=raw.map(o=>{
@@ -4707,8 +4715,10 @@ function cxFinish(raw,c,iv){
     let cat=activeCats('expense').includes(o.category)?o.category:(suggestCategory(desc,'expense')||'Outros');
     if(!activeCats('expense').includes(cat))cat=activeCats('expense')[0];
     // já lançado? mesmo cartão, mesmo valor, data próxima
-    const dup=state.tx.some(t=>(txCard(t)||{}).id===c.id&&Math.abs(t.amount-amount)<.01&&Math.abs(diffDays(t.date,orig||date))<=4);
-    return {desc,amount,date,orig,refund,cat,dup,on:!dup};
+    const ins=instOf({description:desc});
+    const dup=ins?cxHasInst(c,amount,ins.n,ins.of,desc)
+      :state.tx.some(t=>!instOf(t)&&(txCard(t)||{}).id===c.id&&Math.abs(t.amount-amount)<.01&&Math.abs(diffDays(t.date,orig||date))<=4);
+    return {desc,amount,date,orig,refund,cat,dup,on:!dup,ins};
   }).filter(Boolean);
 }
 function cxSheet(){
@@ -4721,6 +4731,7 @@ function cxSheet(){
     const sel=CX.items.filter(i=>i.on),tot=round2(sel.reduce((a,i)=>a+(i.refund?-i.amount:i.amount),0)),dups=CX.items.filter(i=>i.dup).length;
     body=`<p class="muted small" style="margin-top:0">Encontrei <b>${CX.items.length}</b> lançamento${CX.items.length>1?'s':''}. Desmarque o que não quiser lançar.${dups?` <b>${dups}</b> parece${dups>1?'m':''} já estar no app e ficou desmarcado.`:''}</p>
      <div class="cx-list">${CX.items.map((i,k)=>`<label class="cx-it ${i.on?'':'off'}"><input type="checkbox" data-cx="${k}" ${i.on?'checked':''}><span class="grow"><b>${esc(i.desc)}</b><small class="muted">${shortDate(i.orig||i.date)} · <select class="cx-cat" data-cxc="${k}" aria-label="Categoria">${activeCats('expense').map(n=>`<option ${n===i.cat?'selected':''}>${esc(n)}</option>`).join('')}</select>${i.dup?' · <span class="cx-dup">já lançado?</span>':''}</small></span><b class="${i.refund?'income':'expense'}">${i.refund?'+':'−'} ${brl(i.amount)}</b></label>`).join('')}</div>
+     ${CX.items.some(i=>i.ins&&i.on&&i.ins.n<i.ins.of)?`<label class="cc-main" style="margin:12px 0 0"><input type="checkbox" id="cx-future" ${CX.future!==false?'checked':''}> <span><b>Criar as parcelas futuras</b><small class="muted">As próximas parcelas já entram nas faturas seguintes. Na próxima importação, elas são reconhecidas e não duplicam.</small></span></label>`:''}
      <div class="row-between" style="margin:12px 0"><span class="muted">${sel.length} selecionado${sel.length===1?'':'s'}</span><b>Total ${brl(tot)}</b></div>
      <button class="btn primary block" data-action="cx-save" ${sel.length?'':'disabled'}>Lançar ${sel.length} na ${esc(lbl)}</button>
      <button class="btn ghost block" style="margin-top:8px" data-action="cx-reset">Ler outro arquivo</button>`;
@@ -4781,20 +4792,33 @@ document.addEventListener('change',e=>{
   else if(t.id==='cx-off'){CX.off=+t.value;const c=S().cards.find(x=>x.id===state.cardSel)||mainCard();if(CX.items.length&&c){const iv=invoice(c,CX.off);CX.items.forEach(i=>{i.date=cxClampDate(i.orig,iv);});}cxSheet();}
   else if(t.dataset&&t.dataset.cx!=null){const i=CX.items[+t.dataset.cx];if(i){i.on=t.checked;cxSheet();}}
   else if(t.dataset&&t.dataset.cxc!=null){const i=CX.items[+t.dataset.cxc];if(i)i.cat=t.value;}
+  else if(t.id==='cx-future')CX.future=t.checked;
 });
 Object.assign(actions,{
-  'cx-open'(){Object.assign(CX,{files:[],pass:'',items:[],off:state.cardOff,busy:false,err:'',needPass:false});cxSheet();},
+  'cx-open'(){Object.assign(CX,{files:[],pass:'',items:[],off:state.cardOff,busy:false,err:'',needPass:false,future:true});cxSheet();},
   'cx-reset'(){Object.assign(CX,{files:[],pass:'',items:[],busy:false,err:'',needPass:false});cxSheet();},
   'cx-pass'(){CX.pass=($('#cx-pass')||{}).value||'';if(CX.pass)cxRead();},
   async 'cx-save'(el){
     const c=S().cards.find(x=>x.id===state.cardSel)||mainCard();if(!c)return;
     const sel=CX.items.filter(i=>i.on);if(!sel.length)return;el.disabled=true;
-    const now=new Date().toISOString();
-    const list=sel.map(i=>({userId:state.user.uid,type:i.refund?'income':'expense',category:i.refund?(activeCats('income').includes('Outros')?'Outros':activeCats('income')[0]):i.cat,
+    const now=new Date().toISOString(),list=[];
+    sel.forEach(i=>{
+      const one={userId:state.user.uid,type:i.refund?'income':'expense',category:i.refund?(activeCats('income').includes('Outros')?'Outros':activeCats('income')[0]):i.cat,
       amount:i.amount,description:i.refund&&!/estorno/i.test(i.desc)?`Estorno: ${i.desc}`:i.desc,date:i.date,status:'pending',payment:'Crédito',accountId:c.id,tags:['fatura'],
-      note:i.orig&&i.orig!==i.date?`Compra original em ${fmtDate(i.orig)}`:undefined,createdAt:now}));
+      note:i.orig&&i.orig!==i.date?`Compra original em ${fmtDate(i.orig)}`:undefined,createdAt:now};
+      if(!i.ins||i.refund){list.push(one);return;}
+      // parcela: guarda o nº e cria as próximas parcelas nas faturas seguintes (sem repetir as que já existem)
+      const gid=(state.tx.find(t=>{const x=instOf(t);return x&&x.of===i.ins.of&&(txCard(t)||{}).id===c.id&&Math.abs(t.amount-i.amount)<=.05&&cxSim(t.description,i.desc)&&t.groupId;})||{}).groupId||uid();
+      list.push({...one,groupId:gid,installment:{n:i.ins.n,of:i.ins.of}});
+      if(CX.future===false)return;
+      for(let m=i.ins.n+1;m<=i.ins.of;m++){
+        if(cxHasInst(c,i.amount,m,i.ins.of,i.desc))continue;
+        list.push({...one,date:addMonths(i.date,m-i.ins.n),description:`${cxBase(i.desc)} (${m}/${i.ins.of})`,note:undefined,groupId:gid,installment:{n:m,of:i.ins.of}});
+      }
+    });
     const ok=await safe(()=>DB.addTx(list));el.disabled=false;if(!ok)return;
-    state.cardOff=CX.off;closeSheet();render();toast(`${list.length} lançamento${list.length>1?'s':''} da fatura ✓`);
+    const nf=list.length-sel.length;
+    state.cardOff=CX.off;closeSheet();render();toast(`${sel.length} lançamento${sel.length>1?'s':''} da fatura ✓${nf>0?` + ${nf} parcela${nf>1?'s':''} futura${nf>1?'s':''}`:''}`);
   }
 });
 // botão na tela do cartão
