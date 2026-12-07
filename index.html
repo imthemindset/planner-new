@@ -4499,10 +4499,12 @@ function invClose(c,date){
   const cl=clamp(Number(c.closing)||28,1,28);let close=`${date.slice(0,7)}-${pad(cl)}`;
   if(date>close)close=addMonths(close,1);return close;
 }
+const txClose=(t,c)=>/^\d{4}-\d{2}-\d{2}$/.test(String(t.invClose||''))?t.invClose:invClose(c,String(t.date).slice(0,10));
+const dueOfClose=(c,close)=>{const cl=clamp(Number(c.closing)||28,1,28),dd=clamp(Number(c.due)||5,1,28);let due=`${close.slice(0,7)}-${pad(dd)}`;if(dd<=cl)due=addMonths(due,1);return due;};
 function invoice(c,off=0){
   const today=todayStr(),close=addMonths(invClose(c,today),off),cl=clamp(Number(c.closing)||28,1,28),dd=clamp(Number(c.due)||5,1,28);
   const start=addDays(addMonths(close,-1),1);let due=`${close.slice(0,7)}-${pad(dd)}`;if(dd<=cl)due=addMonths(due,1);
-  const items=state.tx.filter(t=>t.date>=start&&t.date<=close&&t.type!=='investment'&&(txCard(t)||{}).id===c.id)
+  const items=state.tx.filter(t=>t.type!=='investment'&&(txCard(t)||{}).id===c.id&&txClose(t,c)===close)
     .sort((a,b)=>b.date.localeCompare(a.date)||String(b.createdAt||'').localeCompare(String(a.createdAt||'')));
   const val=t=>t.type==='income'?-t.amount:t.amount;
   const total=round2(items.reduce((s,t)=>s+val(t),0)),pend=items.filter(t=>t.status==='pending'),open=round2(pend.reduce((s,t)=>s+val(t),0));
@@ -4517,7 +4519,7 @@ DB.addTx=async function(list){
   list=list.map(t=>{
     const c=txCard(t);if(!c||t.type!=='expense')return t;
     const o={...t,accountId:t.accountId||c.id};
-    if(!(c.paid||{})[invClose(c,String(t.date).slice(0,10))])o.status='pending';
+    if(!(c.paid||{})[txClose(t,c)])o.status='pending';
     return o;
   });
   return _addTxCard(list);
@@ -4671,7 +4673,7 @@ function cxYear(dm,close){
   const m=String(dm).match(/^(\d{1,2})[\/.\-](\d{1,2})(?:[\/.\-](\d{2,4}))?$/);if(!m)return null;
   const d=pad(clamp(+m[1],1,31)),mo=pad(clamp(+m[2],1,12));
   if(m[3]){const y=m[3].length===2?'20'+m[3]:m[3];return `${y}-${mo}-${d}`;}
-  let y=+close.slice(0,4),s=`${y}-${mo}-${d}`;if(s>addDays(close,5))s=`${y-1}-${mo}-${d}`;return s;
+  const y=+close.slice(0,4);return [y-1,y,y+1].map(k=>`${k}-${mo}-${d}`).sort((a,b)=>Math.abs(diffDays(a,close))-Math.abs(diffDays(b,close)))[0];
 }
 // Leitura sem IA: linhas do PDF no formato “dd/mm descrição valor”
 function cxLocal(text,close){
@@ -4694,7 +4696,7 @@ function cxPrompt(c,iv){
 Liste TODOS os lançamentos da fatura, um por linha do extrato, incluindo compras parceladas, anuidade, IOF, juros, tarifas e estornos. Hoje é ${todayStr()}.
 NÃO inclua: pagamento da fatura anterior ("pagamento recebido/efetuado"), saldo anterior, total da fatura, limites ou resumos.
 Responda SOMENTE com JSON: {"due":"AAAA-MM-DD ou vazio","items":[{"date":"AAAA-MM-DD","description":"nome curto do estabelecimento","amount":número positivo,"refund":true se for estorno/crédito/reembolso,"installment":"3/10" se for parcela ou vazio,"category":"uma de: ${activeCats('expense').join(', ')}"}]}
-Datas sem ano: use o ano que deixa a data até ${fmtDate(iv.close)}. Em parcelas, a data é a da compra original. Valores com ponto de milhar e vírgula decimal (1.234,56 = 1234.56).`;
+Use a data REAL de cada lançamento, como está no documento (mesmo se for depois de ${fmtDate(iv.close)}). Datas sem ano: use o ano mais próximo de ${fmtDate(iv.close)}. Em parcelas, a data é a da compra original. Valores com ponto de milhar e vírgula decimal (1.234,56 = 1234.56).`;
 }
 function instOf(t){
   if(t.installment&&t.installment.n&&t.installment.of)return {n:+t.installment.n,of:+t.installment.of};
@@ -4704,6 +4706,12 @@ const cxBase=d=>String(d).replace(/\s*\(\d{1,2}\/\d{1,2}\)\s*$/,'').trim();
 const cxSim=(a,b)=>{const x=norm(cxBase(a)).split(' ').filter(w=>w.length>2),y=new Set(norm(cxBase(b)).split(' ').filter(w=>w.length>2));return !x.length||!y.size||x.some(w=>y.has(w));};
 // já existe essa parcela neste cartão? (mesmo nº/total, valor parecido e nome parecido)
 const cxHasInst=(c,amount,n,of,desc)=>state.tx.some(t=>{const x=instOf(t);return x&&x.n===n&&x.of===of&&(txCard(t)||{}).id===c.id&&Math.abs(t.amount-amount)<=.05&&cxSim(t.description,desc);});
+function cxPlace(i,c,iv){
+  if(i.ins||!i.orig){i.date=cxClampDate(i.orig,iv);i.inv=null;}
+  else if(i.orig<iv.start&&diffDays(i.orig,iv.start)<=10){i.date=i.orig;i.inv=iv.close;} // banco cobrou com atraso: fica nesta fatura
+  else{i.date=i.orig;i.inv=null;}
+  i.close=i.inv||invClose(c,i.date);return i;
+}
 function cxClampDate(d,iv){return !d||d<iv.start?iv.start:d>iv.close?iv.close:d;}
 function cxFinish(raw,c,iv){
   CX.items=raw.map(o=>{
@@ -4712,14 +4720,14 @@ function cxFinish(raw,c,iv){
     const inst=String(o.installment||'').match(/(\d{1,2})\s*\/\s*(\d{1,2})/);
     if(inst&&!/\(\d+\/\d+\)\s*$/.test(desc))desc=desc.replace(/\s*(parc(ela)?\.?\s*)?\d{1,2}\s?\/\s?\d{1,2}\s*$/i,'').trim()+` (${+inst[1]}/${+inst[2]})`;
     const orig=/^\d{4}-\d{2}-\d{2}$/.test(String(o.date||''))?o.date:'';
-    const date=cxClampDate(orig,iv),refund=!!o.refund;
+    const date=cxClampDate(orig,iv),refund=!!o.refund,pos=cxPlace({orig,ins:instOf({description:desc})},c,iv);
     let cat=activeCats('expense').includes(o.category)?o.category:(suggestCategory(desc,'expense')||'Outros');
     if(!activeCats('expense').includes(cat))cat=activeCats('expense')[0];
     // já lançado? mesmo cartão, mesmo valor, data próxima
     const ins=instOf({description:desc});
     const dup=ins?cxHasInst(c,amount,ins.n,ins.of,desc)
       :state.tx.some(t=>!instOf(t)&&(txCard(t)||{}).id===c.id&&Math.abs(t.amount-amount)<.01&&Math.abs(diffDays(t.date,orig||date))<=4);
-    return {desc,amount,date,orig,refund,cat,dup,on:!dup,ins};
+    return {desc,amount,date:pos.date,inv:pos.inv,close:pos.close,orig,refund,cat,dup,on:!dup,ins};
   }).filter(Boolean);
 }
 function cxSheet(){
@@ -4736,10 +4744,11 @@ function cxSheet0(){
   else if(CX.items.length){
     const sel=CX.items.filter(i=>i.on),tot=round2(sel.reduce((a,i)=>a+(i.refund?-i.amount:i.amount),0)),dups=CX.items.filter(i=>i.dup).length;
     body=`<p class="muted small" style="margin-top:0">Encontrei <b>${CX.items.length}</b> lançamento${CX.items.length>1?'s':''}. Desmarque o que não quiser lançar.${dups?` <b>${dups}</b> parece${dups>1?'m':''} já estar no app e ficou desmarcado.`:''}</p>
-     <div class="cx-list">${CX.items.map((i,k)=>`<div class="cx-it ${i.on?'':'off'}" id="cxr${k}"><input type="checkbox" id="cxk${k}" data-cx="${k}" ${i.on?'checked':''}><div class="grow"><label for="cxk${k}" class="cx-nm"><b>${esc(i.desc)}</b><span class="${i.refund?'income':'expense'}">${i.refund?'+':'−'} ${brl(i.amount)}</span></label><small class="muted">${shortDate(i.orig||i.date)} · ${i.refund?'estorno':`<select class="cx-cat" data-cxc="${k}" aria-label="Categoria de ${esc(i.desc)}">${activeCats('expense').map(n=>`<option ${n===i.cat?'selected':''}>${esc(n)}</option>`).join('')}</select>`}${i.dup?' · <span class="cx-dup">já lançado?</span>':''}</small></div></div>`).join('')}</div>
+     <div class="cx-list">${CX.items.map((i,k)=>`<div class="cx-it ${i.on?'':'off'}" id="cxr${k}"><input type="checkbox" id="cxk${k}" data-cx="${k}" ${i.on?'checked':''}><div class="grow"><label for="cxk${k}" class="cx-nm"><b>${esc(i.desc)}</b><span class="${i.refund?'income':'expense'}">${i.refund?'+':'−'} ${brl(i.amount)}</span></label><small class="muted">${shortDate(i.orig||i.date)} · ${i.refund?'estorno':`<select class="cx-cat" data-cxc="${k}" aria-label="Categoria de ${esc(i.desc)}">${activeCats('expense').map(n=>`<option ${n===i.cat?'selected':''}>${esc(n)}</option>`).join('')}</select>`}${i.dup?' · <span class="cx-dup">já lançado?</span>':''}${i.close!==iv.close?` · <span class="cx-next">→ fatura de ${monthLabel(dueOfClose(c,i.close).slice(0,7)).toLowerCase()}</span>`:''}</small></div></div>`).join('')}</div>
+     <p class="muted small" id="cx-split" style="margin:8px 0 0">${cxSplit(c,iv)}</p>
      ${CX.items.some(i=>i.ins&&i.ins.n<i.ins.of)?`<label class="cc-main" style="margin:12px 0 0"><input type="checkbox" id="cx-future" ${CX.future!==false?'checked':''}> <span><b>Criar as parcelas futuras</b><small class="muted">As próximas parcelas já entram nas faturas seguintes. Na próxima importação, elas são reconhecidas e não duplicam.</small></span></label>`:''}
-     <div class="row-between" style="margin:12px 0"><span class="muted" id="cx-n">${sel.length} selecionado${sel.length===1?'':'s'}</span><b id="cx-tot">Total ${brl(tot)}</b></div>
-     <button class="btn primary block" id="cx-go" data-action="cx-save" ${sel.length?'':'disabled'}>Lançar ${sel.length} na ${esc(lbl)}</button>
+     <div class="row-between" style="margin:8px 0 12px"><span class="muted" id="cx-n">${sel.length} selecionado${sel.length===1?'':'s'}</span><b id="cx-tot">Total ${brl(tot)}</b></div>
+     <button class="btn primary block" id="cx-go" data-action="cx-save" ${sel.length?'':'disabled'}>${cxBtn(c,iv)}</button>
      <button class="btn ghost block" style="margin-top:8px" data-action="cx-reset">Ler outro arquivo</button>`;
   }else body=`<p class="muted small" style="margin-top:0">Envie o <b>PDF da fatura</b> (do app ou do e-mail do banco) ou <b>fotos/prints</b> das páginas do extrato. Eu leio linha por linha e lanço cada compra na data dela, como pendente na fatura.</p>
      ${CX.err?`<div class="notice" role="alert">${CX.err}</div>`:''}
@@ -4758,7 +4767,18 @@ function cxUpdate(){
   const n=$('#cx-n'),t=$('#cx-tot'),g=$('#cx-go');
   if(n)n.textContent=`${sel.length} selecionado${sel.length===1?'':'s'}`;
   if(t)t.textContent=`Total ${brl(tot)}`;
-  if(g){g.disabled=!sel.length;g.textContent=`Lançar ${sel.length} na fatura de ${monthLabel(iv.due.slice(0,7)).toLowerCase()}`;}
+  if(g){g.disabled=!sel.length;g.textContent=cxBtn(c,iv);}
+  const sp=$('#cx-split');if(sp)sp.innerHTML=cxSplit(c,iv);
+}
+// resumo de quantas compras caem em outra fatura (compras depois da virada)
+function cxBtn(c,iv){
+  const sel=CX.items.filter(i=>i.on),out=sel.filter(i=>i.close!==iv.close).length;
+  return out?`Lançar ${sel.length} lançamento${sel.length>1?'s':''} (${sel.length-out} nesta fatura)`:`Lançar ${sel.length} na fatura de ${monthLabel(iv.due.slice(0,7)).toLowerCase()}`;
+}
+function cxSplit(c,iv){
+  const o=CX.items.filter(i=>i.on&&i.close!==iv.close);if(!o.length)return '';
+  const by={};o.forEach(i=>{const k=i.close;by[k]=by[k]||{n:0,v:0};by[k].n++;by[k].v+=i.refund?-i.amount:i.amount;});
+  return '↪ '+Object.entries(by).map(([k,x])=>`<b>${x.n}</b> compra${x.n>1?'s':''} ${k>iv.close?'depois da virada':'de antes deste período'} (${brl(round2(x.v))}) ${x.n>1?'vão':'vai'} para a fatura de ${monthLabel(dueOfClose(c,k).slice(0,7)).toLowerCase()}`).join('; ')+'. O resto fica nesta fatura.';
 }
 async function cxRead(){
   const c=S().cards.find(x=>x.id===state.cardSel)||mainCard();if(!c||!CX.files.length)return;
@@ -4805,7 +4825,7 @@ async function cxRead(){
 document.addEventListener('change',e=>{
   const t=e.target;if(!t||!t.closest||!t.closest('#sheet'))return;
   if(t.id==='cx-file'&&t.files&&t.files.length){CX.files=[...t.files];CX.pass='';cxRead();}
-  else if(t.id==='cx-off'){CX.off=+t.value;const c=S().cards.find(x=>x.id===state.cardSel)||mainCard();if(CX.items.length&&c){const iv=invoice(c,CX.off);CX.items.forEach(i=>{i.date=cxClampDate(i.orig,iv);});}cxSheet();}
+  else if(t.id==='cx-off'){CX.off=+t.value;const c=S().cards.find(x=>x.id===state.cardSel)||mainCard();if(CX.items.length&&c){const iv=invoice(c,CX.off);CX.items.forEach(i=>cxPlace(i,c,iv));}cxSheet();}
   else if(t.dataset&&t.dataset.cx!=null){const i=CX.items[+t.dataset.cx];if(i){i.on=t.checked;cxUpdate();}}
   else if(t.dataset&&t.dataset.cxc!=null){const i=CX.items[+t.dataset.cxc];if(i)i.cat=t.value;}
   else if(t.id==='cx-future')CX.future=t.checked;
@@ -4820,7 +4840,7 @@ Object.assign(actions,{
     const now=new Date().toISOString(),list=[];
     sel.forEach(i=>{
       const one={userId:state.user.uid,type:i.refund?'income':'expense',category:i.refund?(activeCats('income').includes('Outros')?'Outros':activeCats('income')[0]):i.cat,
-      amount:i.amount,description:i.refund&&!/estorno/i.test(i.desc)?`Estorno: ${i.desc}`:i.desc,date:i.date,status:'pending',payment:'Crédito',accountId:c.id,tags:['fatura'],
+      amount:i.amount,description:i.refund&&!/estorno/i.test(i.desc)?`Estorno: ${i.desc}`:i.desc,date:i.date,invClose:i.inv||undefined,status:'pending',payment:'Crédito',accountId:c.id,tags:['fatura'],
       note:i.orig&&i.orig!==i.date?`Compra original em ${fmtDate(i.orig)}`:undefined,createdAt:now};
       if(!i.ins||i.refund){list.push(one);return;}
       // parcela: guarda o nº e cria as próximas parcelas nas faturas seguintes (sem repetir as que já existem)
@@ -4862,6 +4882,7 @@ viewCard=(orig=>function(){
 .cx-it>b{white-space:nowrap;font-size:14px}
 .cx-cat{background:var(--solid);border:1px solid var(--line);border-radius:8px;color:var(--text);font:inherit;font-size:12px;padding:3px 6px;max-width:150px;margin-top:2px}
 .cx-dup{color:#f59e0b;font-weight:700}
+.cx-next{color:#818cf8;font-weight:700}
 .cx-busy{display:flex;flex-direction:column;align-items:center;gap:10px;padding:26px 0;text-align:center}
 .cx-spin{width:38px;height:38px;border-radius:50%;border:4px solid rgba(148,163,184,.25);border-top-color:var(--brand);animation:cxs 1s linear infinite}
 @keyframes cxs{to{transform:rotate(360deg)}}
@@ -4873,9 +4894,7 @@ viewCard=(orig=>function(){
    ===================================================================== */
 function txInv(t){
   const c=txCard(t);if(!c||t.type==='investment')return null;
-  const close=invClose(c,t.date),cl=clamp(Number(c.closing)||28,1,28),dd=clamp(Number(c.due)||5,1,28);
-  let due=`${close.slice(0,7)}-${pad(dd)}`;if(dd<=cl)due=addMonths(due,1);
-  return {c,close,due};
+  const close=txClose(t,c);return {c,close,due:dueOfClose(c,close)};
 }
 // lista “vista pelos avisos”: compras do cartão saem; entra 1 item por fatura pendente, na data de vencimento
 function txForDue(withInvoices){

@@ -32,6 +32,7 @@ function cardInvoices(tx, cards) {
     if (!c || t.status !== 'pending' || t.type === 'investment') { out.push(t); continue; }
     const cl = clampN(+c.closing || 28, 1, 28), dd = clampN(+c.due || 5, 1, 28), d = String(t.date).slice(0, 10);
     let close = `${d.slice(0, 7)}-${pad2(cl)}`; if (d > close) close = addMonths(close, 1);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(String(t.invClose || ''))) close = t.invClose;
     let due = `${close.slice(0, 7)}-${pad2(dd)}`; if (dd <= cl) due = addMonths(due, 1);
     const k = c.id + '|' + close, o = inv.get(k) || { type: 'expense', status: 'pending', date: due, description: `Fatura ${c.name}`, amount: 0 };
     o.amount += t.type === 'income' ? -(+t.amount || 0) : (+t.amount || 0); inv.set(k, o);
