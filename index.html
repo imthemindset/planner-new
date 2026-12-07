@@ -4495,10 +4495,12 @@ viewHome=(orig=>function(){
 })(viewHome);
 
 const isCard=id=>S().cards.some(c=>c.id===id);
+// Cartão principal: recebe as compras ditas só “no crédito”, sem dizer qual cartão
+const mainCard=()=>S().cards.find(c=>c.main)||S().cards[0]||null;
 // Compra no crédito sem cartão escolhido conta no cartão quando só existe um cartão cadastrado
 function txCard(t){
   if(t.accountId)return S().cards.find(c=>c.id===t.accountId)||null;
-  if(t.payment==='Crédito'&&t.type==='expense'&&S().cards.length===1)return S().cards[0];
+  if(t.payment==='Crédito'&&t.type==='expense')return mainCard();
   return null;
 }
 // Fatura: vai do dia seguinte ao fechamento anterior até o dia do fechamento
@@ -4534,7 +4536,7 @@ document.addEventListener('change',e=>{
   const el=e.target;if(!formState||!el.closest||!el.closest('#sheet'))return;
   const setPend=()=>{if(formState.type!=='expense')return;formState.status='pending';$$('#ff-status button').forEach(b=>b.classList.toggle('on',b.dataset.v==='pending'));};
   if(el.id==='ff-acc'&&isCard(el.value)){setPend();const p=$('#ff-pay');if(p&&!p.value)p.value='Crédito';}
-  if(el.id==='ff-pay'&&el.value==='Crédito'&&S().cards.length===1){const a=$('#ff-acc');if(a&&!a.value)a.value=S().cards[0].id;setPend();}
+  if(el.id==='ff-pay'&&el.value==='Crédito'&&mainCard()){const a=$('#ff-acc');if(a&&!a.value)a.value=mainCard().id;setPend();}
 });
 
 state.cardSel=state.cardSel||null;state.cardOff=0;
@@ -4546,7 +4548,7 @@ function viewCard(){
   let c=cards.find(x=>x.id===state.cardSel)||cards[0];state.cardSel=c.id;
   const iv=invoice(c,state.cardOff),info=cardInfo(c),[stl,stc]=INV_ST[iv.status];
   const label=`Fatura de ${monthLabel(iv.due.slice(0,7)).toLowerCase()}`;
-  const chips=cards.length>1?`<div class="chips" style="margin:14px 0 0">${cards.map(x=>`<button class="chip ${x.id===c.id?'on':''}" data-action="cc-sel" data-id="${esc(x.id)}">💳 ${esc(x.name)}</button>`).join('')}</div>`:'';
+  const chips=`<div class="chips" style="margin:14px 0 0">${cards.map(x=>`<button class="chip ${x.id===c.id?'on':''}" data-action="cc-sel" data-id="${esc(x.id)}">💳 ${esc(x.name)}${cards.length>1&&mainCard().id===x.id?' ⭐':''}</button>`).join('')}<button class="chip" data-action="card-new">+ Novo cartão</button></div>`;
   const payBtn=iv.status==='paid'
     ?`<button class="btn ghost block" data-action="cc-unpay" data-close="${iv.close}">Desfazer pagamento da fatura</button>`
     :iv.pend.length?`<button class="btn primary block cc-pay" data-action="cc-pay" data-close="${iv.close}">✓ Marcar fatura como paga · ${brl(iv.open)}</button>`:'';
@@ -4570,7 +4572,20 @@ function viewCard(){
       <button class="btn ghost block" style="margin-top:8px" data-action="card-new">+ Novo cartão</button></section>
   </div>`;
 }
-extraViews.card=viewCard;
+// visão geral quando há mais de um cartão
+viewCard=(orig=>function(){
+  let h=orig();const cards=S().cards;if(cards.length<2)return h;
+  const rows=cards.map(c=>{const iv=invoice(c,0),[stl,stc]=INV_ST[iv.status];return {c,iv,stl,stc};});
+  const tot=round2(rows.reduce((a,r)=>a+(r.iv.status==='paid'?0:r.iv.open),0));
+  const used=round2(cards.reduce((a,c)=>a+cardInfo(c).used,0)),lim=round2(cards.reduce((a,c)=>a+(Number(c.limit)||0),0));
+  h+=`<section class="card" style="margin-top:14px"><h3>Todos os cartões</h3>
+   ${rows.map(r=>`<button class="cc-row" data-action="cc-sel" data-id="${esc(r.c.id)}"><span class="cc-ico">💳</span><span class="grow"><b>${esc(r.c.name)}${mainCard().id===r.c.id?' ⭐':''}</b><small class="muted">Fatura atual · vence ${shortDate(r.iv.due)}</small></span><span class="cc-end"><b>${brl(r.iv.total)}</b><span class="cc-st ${r.stc}">${r.stl}</span></span></button>`).join('')}
+   <div class="row-between" style="margin-top:12px"><span class="muted">A pagar nas faturas atuais</span><b>${brl(tot)}</b></div>
+   <div class="row-between small" style="margin-top:6px"><span class="muted">Limite usado (todos)</span><b>${brl(used)} de ${brl(lim)}</b></div>
+   <p class="muted small">⭐ Cartão principal: recebe as compras lançadas só como “Crédito”, sem escolher o cartão. Troque em Editar cartão.</p></section>`;
+  return h;
+})(viewCard);
+extraViews.card=()=>viewCard();
 // limite usado também conta compras no crédito sem cartão escolhido (quando só há um cartão)
 cardInfo=function(c){
   const pend=state.tx.filter(t=>t.type==='expense'&&t.status==='pending'&&(txCard(t)||{}).id===c.id);
@@ -4605,7 +4620,33 @@ Object.assign(actions,{
   }
 });
 
+openCardForm=(orig=>function(id){
+  orig(id);
+  const c=S().cards.find(x=>x.id===id)||{},isMain=S().cards.length?mainCard().id===c.id:true;
+  const btn=$('#sheet [data-action=card-save]');
+  if(btn)btn.insertAdjacentHTML('beforebegin',`<label class="cc-main"><input type="checkbox" id="cd-main" ${isMain?'checked':''}> <span><b>Cartão principal</b><small class="muted">Usado quando a compra é lançada só como “Crédito”, sem dizer qual cartão</small></span></label>`);
+})(openCardForm);
+actions['card-save']=async function(el){
+  const name=$('#cd-name').value.trim(),limit=parseMoney($('#cd-limit').value),err=$('#cd-err'),main=!!($('#cd-main')||{}).checked;
+  if(!name){err.textContent='Dê um nome para o cartão.';return;}
+  if(isNaN(limit)||limit<=0){err.textContent='Informe o limite do cartão.';return;}
+  const o={name,limit,closing:+$('#cd-close').value,due:+$('#cd-due').value};let id=el.dataset.id;
+  if(id)S().cards=S().cards.map(c=>c.id===id?{...c,...o}:c);else{id=uid();S().cards.push({id,...o});}
+  if(main)S().cards=S().cards.map(c=>({...c,main:c.id===id}));
+  else if(S().cards.find(c=>c.id===id).main)S().cards=S().cards.map(c=>c.id===id?{...c,main:false}:c);
+  if(state.view==='card')state.cardSel=id;state.cardOff=0;
+  closeSheet();await saveSettings();render();toast('Cartão salvo ✓');
+};
 (()=>{const st=document.createElement('style');st.textContent=`
+.cc-row{display:flex;align-items:center;gap:12px;width:100%;text-align:left;padding:12px 0;border-bottom:1px solid var(--line)}
+.cc-row:last-of-type{border-bottom:0}
+.cc-row .grow{flex:1;min-width:0}.cc-row small{display:block;font-size:12px}
+.cc-ico{width:40px;height:40px;border-radius:12px;display:grid;place-items:center;background:rgba(99,102,241,.14);flex:none}
+.cc-end{display:flex;flex-direction:column;align-items:flex-end;gap:4px}
+.cc-end .cc-st{background:rgba(148,163,184,.2)}
+.cc-main{display:flex;gap:10px;align-items:flex-start;margin:4px 0 14px;cursor:pointer}
+.cc-main input{width:20px;height:20px;margin-top:2px;flex:none;accent-color:var(--brand)}
+.cc-main small{display:block;font-size:12px;margin-top:2px}
 .cc-hero .cc-top{display:flex;align-items:center;justify-content:space-between;gap:10px}
 .cc-st{font-size:12px;font-weight:800;padding:4px 10px;border-radius:999px;background:rgba(255,255,255,.2);white-space:nowrap}
 .cc-st.paid{background:rgba(16,185,129,.9);color:#fff}
