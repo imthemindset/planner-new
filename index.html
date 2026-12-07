@@ -4723,6 +4723,11 @@ function cxFinish(raw,c,iv){
   }).filter(Boolean);
 }
 function cxSheet(){
+  const L=$('#sheet .cx-list'),ls=L?L.scrollTop:0,ss=($('#sheet')||{}).scrollTop||0,keep=!!L&&CX.items.length&&!CX.busy;
+  cxSheet0();
+  if(keep){const L2=$('#sheet .cx-list');if(L2)L2.scrollTop=ls;$('#sheet').scrollTop=ss;}
+}
+function cxSheet0(){
   const c=S().cards.find(x=>x.id===state.cardSel)||mainCard();if(!c)return;
   const iv=invoice(c,CX.off),lbl=`fatura de ${monthLabel(iv.due.slice(0,7)).toLowerCase()}`;
   const offs=[-3,-2,-1,0,1].map(k=>{const v=invoice(c,k);return `<option value="${k}" ${k===CX.off?'selected':''}>Fatura de ${monthLabel(v.due.slice(0,7)).toLowerCase()} (vence ${shortDate(v.due)})</option>`;}).join('');
@@ -4731,10 +4736,10 @@ function cxSheet(){
   else if(CX.items.length){
     const sel=CX.items.filter(i=>i.on),tot=round2(sel.reduce((a,i)=>a+(i.refund?-i.amount:i.amount),0)),dups=CX.items.filter(i=>i.dup).length;
     body=`<p class="muted small" style="margin-top:0">Encontrei <b>${CX.items.length}</b> lançamento${CX.items.length>1?'s':''}. Desmarque o que não quiser lançar.${dups?` <b>${dups}</b> parece${dups>1?'m':''} já estar no app e ficou desmarcado.`:''}</p>
-     <div class="cx-list">${CX.items.map((i,k)=>`<label class="cx-it ${i.on?'':'off'}"><input type="checkbox" data-cx="${k}" ${i.on?'checked':''}><span class="grow"><b>${esc(i.desc)}</b><small class="muted">${shortDate(i.orig||i.date)} · <select class="cx-cat" data-cxc="${k}" aria-label="Categoria">${activeCats('expense').map(n=>`<option ${n===i.cat?'selected':''}>${esc(n)}</option>`).join('')}</select>${i.dup?' · <span class="cx-dup">já lançado?</span>':''}</small></span><b class="${i.refund?'income':'expense'}">${i.refund?'+':'−'} ${brl(i.amount)}</b></label>`).join('')}</div>
-     ${CX.items.some(i=>i.ins&&i.on&&i.ins.n<i.ins.of)?`<label class="cc-main" style="margin:12px 0 0"><input type="checkbox" id="cx-future" ${CX.future!==false?'checked':''}> <span><b>Criar as parcelas futuras</b><small class="muted">As próximas parcelas já entram nas faturas seguintes. Na próxima importação, elas são reconhecidas e não duplicam.</small></span></label>`:''}
-     <div class="row-between" style="margin:12px 0"><span class="muted">${sel.length} selecionado${sel.length===1?'':'s'}</span><b>Total ${brl(tot)}</b></div>
-     <button class="btn primary block" data-action="cx-save" ${sel.length?'':'disabled'}>Lançar ${sel.length} na ${esc(lbl)}</button>
+     <div class="cx-list">${CX.items.map((i,k)=>`<div class="cx-it ${i.on?'':'off'}" id="cxr${k}"><input type="checkbox" id="cxk${k}" data-cx="${k}" ${i.on?'checked':''}><div class="grow"><label for="cxk${k}" class="cx-nm"><b>${esc(i.desc)}</b><span class="${i.refund?'income':'expense'}">${i.refund?'+':'−'} ${brl(i.amount)}</span></label><small class="muted">${shortDate(i.orig||i.date)} · ${i.refund?'estorno':`<select class="cx-cat" data-cxc="${k}" aria-label="Categoria de ${esc(i.desc)}">${activeCats('expense').map(n=>`<option ${n===i.cat?'selected':''}>${esc(n)}</option>`).join('')}</select>`}${i.dup?' · <span class="cx-dup">já lançado?</span>':''}</small></div></div>`).join('')}</div>
+     ${CX.items.some(i=>i.ins&&i.ins.n<i.ins.of)?`<label class="cc-main" style="margin:12px 0 0"><input type="checkbox" id="cx-future" ${CX.future!==false?'checked':''}> <span><b>Criar as parcelas futuras</b><small class="muted">As próximas parcelas já entram nas faturas seguintes. Na próxima importação, elas são reconhecidas e não duplicam.</small></span></label>`:''}
+     <div class="row-between" style="margin:12px 0"><span class="muted" id="cx-n">${sel.length} selecionado${sel.length===1?'':'s'}</span><b id="cx-tot">Total ${brl(tot)}</b></div>
+     <button class="btn primary block" id="cx-go" data-action="cx-save" ${sel.length?'':'disabled'}>Lançar ${sel.length} na ${esc(lbl)}</button>
      <button class="btn ghost block" style="margin-top:8px" data-action="cx-reset">Ler outro arquivo</button>`;
   }else body=`<p class="muted small" style="margin-top:0">Envie o <b>PDF da fatura</b> (do app ou do e-mail do banco) ou <b>fotos/prints</b> das páginas do extrato. Eu leio linha por linha e lanço cada compra na data dela, como pendente na fatura.</p>
      ${CX.err?`<div class="notice" role="alert">${CX.err}</div>`:''}
@@ -4744,6 +4749,16 @@ function cxSheet(){
   openSheet(`<h3>📄 Importar fatura do cartão</h3>
    <div class="two cx-two"><div class="field"><label>Cartão</label><div class="input cx-ro">💳 ${esc(c.name)}</div></div>
    <div class="field"><label for="cx-off">Lançar na</label><select id="cx-off" class="select" ${CX.busy?'disabled':''}>${offs}</select></div></div>${body}`);
+}
+// recalcula total e botão a partir das caixinhas que estão na tela (nunca fica fora de sincronia)
+function cxUpdate(){
+  $$('#sheet [data-cx]').forEach(b=>{const i=CX.items[+b.dataset.cx];if(i)i.on=b.checked;const r=b.closest('.cx-it');if(r)r.classList.toggle('off',!b.checked);});
+  const c=S().cards.find(x=>x.id===state.cardSel)||mainCard();if(!c)return;
+  const iv=invoice(c,CX.off),sel=CX.items.filter(i=>i.on),tot=round2(sel.reduce((a,i)=>a+(i.refund?-i.amount:i.amount),0));
+  const n=$('#cx-n'),t=$('#cx-tot'),g=$('#cx-go');
+  if(n)n.textContent=`${sel.length} selecionado${sel.length===1?'':'s'}`;
+  if(t)t.textContent=`Total ${brl(tot)}`;
+  if(g){g.disabled=!sel.length;g.textContent=`Lançar ${sel.length} na fatura de ${monthLabel(iv.due.slice(0,7)).toLowerCase()}`;}
 }
 async function cxRead(){
   const c=S().cards.find(x=>x.id===state.cardSel)||mainCard();if(!c||!CX.files.length)return;
@@ -4791,7 +4806,7 @@ document.addEventListener('change',e=>{
   const t=e.target;if(!t||!t.closest||!t.closest('#sheet'))return;
   if(t.id==='cx-file'&&t.files&&t.files.length){CX.files=[...t.files];CX.pass='';cxRead();}
   else if(t.id==='cx-off'){CX.off=+t.value;const c=S().cards.find(x=>x.id===state.cardSel)||mainCard();if(CX.items.length&&c){const iv=invoice(c,CX.off);CX.items.forEach(i=>{i.date=cxClampDate(i.orig,iv);});}cxSheet();}
-  else if(t.dataset&&t.dataset.cx!=null){const i=CX.items[+t.dataset.cx];if(i){i.on=t.checked;cxSheet();}}
+  else if(t.dataset&&t.dataset.cx!=null){const i=CX.items[+t.dataset.cx];if(i){i.on=t.checked;cxUpdate();}}
   else if(t.dataset&&t.dataset.cxc!=null){const i=CX.items[+t.dataset.cxc];if(i)i.cat=t.value;}
   else if(t.id==='cx-future')CX.future=t.checked;
 });
@@ -4836,13 +4851,16 @@ viewCard=(orig=>function(){
 .cx-two{grid-template-columns:1fr 1.5fr}
 .cx-two .select{font-size:14px}
 .cx-list{max-height:46vh;overflow:auto;border:1px solid var(--line);border-radius:16px;padding:4px 10px}
-.cx-it{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line);cursor:pointer}
+.cx-it{display:flex;align-items:flex-start;gap:12px;padding:10px 0;border-bottom:1px solid var(--line)}
+.cx-it>input{margin-top:3px}
+.cx-nm{display:flex;justify-content:space-between;align-items:baseline;gap:10px;cursor:pointer}
+.cx-nm span{font-weight:800;font-size:14px;white-space:nowrap}
 .cx-it:last-child{border-bottom:0}.cx-it.off{opacity:.5}
 .cx-it input{width:20px;height:20px;flex:none;accent-color:var(--brand)}
-.cx-it .grow{flex:1;min-width:0}.cx-it .grow b{display:block;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cx-it .grow{flex:1;min-width:0}.cx-nm b{font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .cx-it small{display:block;font-size:12px;margin-top:2px}
 .cx-it>b{white-space:nowrap;font-size:14px}
-.cx-cat{background:transparent;border:0;color:var(--muted);font:inherit;font-size:12px;padding:0;max-width:130px}
+.cx-cat{background:var(--solid);border:1px solid var(--line);border-radius:8px;color:var(--text);font:inherit;font-size:12px;padding:3px 6px;max-width:150px;margin-top:2px}
 .cx-dup{color:#f59e0b;font-weight:700}
 .cx-busy{display:flex;flex-direction:column;align-items:center;gap:10px;padding:26px 0;text-align:center}
 .cx-spin{width:38px;height:38px;border-radius:50%;border:4px solid rgba(148,163,184,.25);border-top-color:var(--brand);animation:cxs 1s linear infinite}
