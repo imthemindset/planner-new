@@ -4969,6 +4969,68 @@ html,body{overscroll-behavior-y:none}
   addEventListener('touchend',end,{passive:true});addEventListener('touchcancel',()=>{if(!busy)reset();},{passive:true});
 })();
 
+/* =====================================================================
+   36. “A PAGAR” PELO VENCIMENTO: contas do mês + atrasadas + faturas de cartão que vencem no mês
+   ===================================================================== */
+function dueList(m){
+  const R=fmRange(m),today=todayStr(),cur=m===monthOf(today)||(today>=R.start&&today<=R.end),inv=new Map(),bills=[];
+  state.tx.forEach(t=>{
+    if(t.status!=='pending')return;
+    const v=txInv(t);
+    if(v){
+      if(!(v.due<=R.end&&(v.due>=R.start||cur)))return;
+      const k=v.c.id+'|'+v.close,o=inv.get(k)||{c:v.c,close:v.close,due:v.due,amount:0,n:0};
+      o.amount=round2(o.amount+(t.type==='income'?-t.amount:t.amount));o.n++;inv.set(k,o);return;
+    }
+    if(t.type==='income')return;
+    if(t.date<=R.end&&(t.date>=R.start||cur))bills.push(t);
+  });
+  const cards=[...inv.values()].filter(o=>o.amount>0).sort((a,b)=>a.due.localeCompare(b.due));
+  bills.sort((a,b)=>a.date.localeCompare(b.date));
+  const total=round2(cards.reduce((a,o)=>a+o.amount,0)+bills.reduce((a,t)=>a+t.amount,0));
+  return {R,cards,bills,total,today};
+}
+viewHome=(orig=>function(){
+  let h=orig();const d=dueList(state.month);
+  const pill=d.total>0?`<button class="pill pill-btn" data-action="due-open"><small>⏳ A pagar</small><b>${brl(d.total)}</b></button>`:'';
+  const re=/<span class="pill"><small>⏳ A pagar<\/small><b>[^<]*<\/b><\/span>/;
+  if(re.test(h))h=h.replace(re,pill);
+  else if(pill){const i=h.indexOf('class="pills"');if(i>=0){const j=h.indexOf('</div></section>',i);if(j>=0)h=h.slice(0,j)+pill+h.slice(j);}}
+  return h;
+})(viewHome);
+function openDue(){
+  const m=state.month,d=dueList(m),late=d.bills.filter(t=>t.date<d.today),lateC=d.cards.filter(o=>o.due<d.today);
+  const rowC=o=>`<button class="due-row" data-action="due-card" data-id="${esc(o.c.id)}" data-close="${o.close}"><span class="due-ic">💳</span><span class="grow"><b>Fatura ${esc(o.c.name)}</b><small class="muted">${o.n} lançamento${o.n>1?'s':''} · vence ${fmtDate(o.due)}</small></span><span class="due-end"><b class="expense">${brl(o.amount)}</b>${o.due<d.today?'<span class="badge late">Vencida</span>':''}</span></button>`;
+  const rowB=t=>{const [ic,col]=catInfo(t.type,t.category);return `<div class="due-row"><span class="due-ic" style="background:${col}22">${ic}</span><span class="grow" role="button" data-action="edit" data-id="${esc(t.id)}"><b>${esc(t.description)||'(sem descrição)'}</b><small class="muted">${esc(t.category)} · vence ${fmtDate(t.date)}</small></span><span class="due-end"><b class="expense">${brl(t.amount)}</b>${t.date<d.today?'<span class="badge late">Atrasado</span>':''}</span><button class="check" data-action="due-pay" data-id="${esc(t.id)}" aria-label="Marcar como pago">✓</button></div>`;};
+  const sum=l=>brl(l.reduce((a,x)=>a+x.amount,0));
+  openSheet(`<h3>⏳ A pagar · ${monthLabel(m)}</h3>
+   <p class="muted small" style="margin-top:0">Tudo que vence até ${fmtDate(d.R.end)}${d.cards.length||d.bills.length?'':''}. Compras no cartão entram pela fatura, no dia do vencimento.${lateC.length||late.length?' Inclui o que está atrasado.':''}</p>
+   ${d.cards.length?`<div class="due-h"><span>Faturas de cartão</span><b>${sum(d.cards)}</b></div>${d.cards.map(rowC).join('')}`:''}
+   ${d.bills.length?`<div class="due-h"><span>Contas e despesas pendentes</span><b>${sum(d.bills)}</b></div>${d.bills.map(rowB).join('')}`:''}
+   ${!d.cards.length&&!d.bills.length?miniEmpty('Nada a pagar','Nenhuma conta ou fatura pendente para este mês.'):''}
+   <div class="row-between due-tot"><span>Total a pagar</span><b>${brl(d.total)}</b></div>
+   <button class="btn ghost block" data-sheet-x="0">Fechar</button>`);
+}
+Object.assign(actions,{
+  'due-open'(){openDue();},
+  async 'due-pay'(el){const id=el.dataset.id;if(!await safe(()=>DB.updTx(id,{status:'paid'})))return;render();openDue();toast('Marcado como pago.','Desfazer',()=>safe(async()=>{await DB.updTx(id,{status:'pending'});render();}));},
+  'due-card'(el){
+    const c=S().cards.find(x=>x.id===el.dataset.id);if(!c)return;let off=0;
+    for(let k=-24;k<=24;k++)if(invoice(c,k).close===el.dataset.close){off=k;break;}
+    closeSheet();state.view='tx';state.txTab='card';state.cardSel=c.id;state.cardOff=off;state.settingsPage=null;render();window.scrollTo(0,0);
+  }
+});
+(()=>{const st=document.createElement('style');st.textContent=`
+.pill-btn{cursor:pointer;border:0;font:inherit;text-align:left;color:inherit}
+.pill-btn b::after{content:' ›';opacity:.8}
+.due-h{display:flex;justify-content:space-between;align-items:center;margin:16px 0 4px;font-size:12px;font-weight:800;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
+.due-row{display:flex;align-items:center;gap:12px;width:100%;text-align:left;padding:10px 0;border-bottom:1px solid var(--line)}
+.due-row .grow{flex:1;min-width:0;cursor:pointer}.due-row .grow b{display:block;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.due-row small{display:block;font-size:12px}
+.due-ic{width:40px;height:40px;border-radius:12px;display:grid;place-items:center;background:rgba(99,102,241,.14);flex:none}
+.due-end{display:flex;flex-direction:column;align-items:flex-end;gap:3px;white-space:nowrap}
+.due-tot{margin:16px 0;font-size:17px}
+`;document.head.appendChild(st);})();
+
 boot();
 </script>
 </body>
