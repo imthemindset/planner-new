@@ -1,0 +1,28 @@
+name: Backup mensal do Plann-C (Google Drive)
+on:
+  schedule:
+    - cron: '17 21 * * *'   # todo dia às 18h17 (Brasília); o script só envia no último dia do mês
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Fazer o backup do mês agora (teste)'
+        type: boolean
+        default: true
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm install --omit=dev --no-audit --no-fund
+        working-directory: notify
+      - run: node backup.js
+        working-directory: notify
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          PLANNC_BACKUP_URL: ${{ secrets.PLANNC_BACKUP_URL }}
+          PLANNC_BACKUP_TOKEN: ${{ secrets.PLANNC_BACKUP_TOKEN }}
+          FORCE: ${{ github.event_name == 'workflow_dispatch' && inputs.force && '1' || '0' }}
