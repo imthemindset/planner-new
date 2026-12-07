@@ -279,7 +279,7 @@ const MSHORT=['Jan','Fev','Mar','Abr','Mai','Jun','Jul','Ago','Set','Out','Nov',
 const WD=['dom','seg','ter','qua','qui','sex','sáb'];
 // Categorias padrão: [ícone, cor]. O usuário pode editar/criar/arquivar (ficam em settings.categories).
 const CATS={
-  expense:{'Moradia':['🏠','#6366f1'],'Alimentação':['🍽️','#f59e0b'],'Transporte':['🚗','#0ea5e9'],'Saúde':['💊','#10b981'],'Lazer':['🎉','#ec4899'],'Educação':['📚','#8b5cf6'],'Cartão de Crédito':['💳','#f43f5e'],'Outros':['📦','#64748b']},
+  expense:{'Moradia':['🏠','#6366f1'],'Alimentação':['🍽️','#f59e0b'],'Transporte':['🚗','#0ea5e9'],'Saúde':['💊','#10b981'],'Lazer':['🎉','#ec4899'],'Educação':['📚','#8b5cf6'],'Vestuário':['👕','#14b8a6'],'Cartão de Crédito':['💳','#f43f5e'],'Outros':['📦','#64748b']},
   income:{'Salário':['💼','#10b981'],'Freelance':['🧑‍💻','#14b8a6'],'Investimentos':['📈','#6366f1'],'Outros':['✨','#64748b']},
   investment:{'Renda Fixa':['🏦','#6366f1'],'Ações e FIIs':['📊','#8b5cf6'],'Reserva':['🛟','#0ea5e9'],'Outros':['🪙','#64748b']}
 };
@@ -291,6 +291,7 @@ const DEFAULT_KW={
     'Moradia':['aluguel','condominio','luz','energia','agua','internet','gas','iptu','reforma','moveis'],
     'Lazer':['netflix','spotify','cinema','show','bar','viagem','hotel','ingresso','jogo','streaming','disney','prime'],
     'Educação':['curso','escola','faculdade','livro','mensalidade','udemy','ingles'],
+    'Vestuário':['roupa','roupas','vestuario','calca','calcas','camisa','camiseta','blusa','vestido','saia','bermuda','short','jaqueta','casaco','moletom','meia','meias','cueca','calcinha','sutia','pijama','biquini','tenis','sapato','sapatos','sandalia','chinelo','bota','bone','cinto','calcado','calcados','renner','riachuelo','c a','cea','zara','shein','hering','marisa','centauro','netshoes','dafiti','havaianas','pernambucanas','youcom','nike','adidas','puma','lupo','malwee','moda','boutique','confeccoes','loja de roupa'],
     'Cartão de Crédito':['fatura','cartao']
   },
   income:{'Salário':['salario','holerite','pagamento'],'Freelance':['freela','freelance','projeto','bico'],'Investimentos':['dividendo','dividendos','rendimento','juros','proventos']},
@@ -2195,7 +2196,7 @@ async function ocr(canvas,onProgress){
   }
   throw last;
 }
-const RCP_KW={'Alimentação':['atacadao','assai','carrefour','pao de acucar','hortifruti','restaurante','lanchonete','padaria','supermercado','mercado','acougue'],'Transporte':['posto','combustivel','gasolina','etanol','diesel','estacionamento','pedagio'],'Saúde':['drogaria','farmacia','clinica','laboratorio','hospital','odontologia'],'Lazer':['cinema','ingresso','hotel'],'Educação':['livraria','escola','curso','papelaria'],'Moradia':['energia','saneamento','condominio','internet']};
+const RCP_KW={'Alimentação':['atacadao','assai','carrefour','pao de acucar','hortifruti','restaurante','lanchonete','padaria','supermercado','mercado','acougue'],'Transporte':['posto','combustivel','gasolina','etanol','diesel','estacionamento','pedagio'],'Saúde':['drogaria','farmacia','clinica','laboratorio','hospital','odontologia'],'Lazer':['cinema','ingresso','hotel'],'Educação':['livraria','escola','curso','papelaria'],'Vestuário':['renner','riachuelo','hering','zara','shein','centauro','netshoes','dafiti','pernambucanas','calcados','vestuario','confeccoes','havaianas'],'Moradia':['energia','saneamento','condominio','internet']};
 function parseReceipt(text){
   const raw=String(text||''),lines=raw.split(/\r?\n/).map(s=>s.trim()).filter(Boolean),t=norm(raw),today=todayStr();
   // valor: prioriza linhas com “total / valor a pagar / valor pago”
@@ -3519,7 +3520,7 @@ ${cats}
 Contas e cartões do usuário: ${accs||'nenhum'}
 ${aiContext()}`;
 }
-const DOC_PROMPT='Leia este documento brasileiro (nota ou cupom fiscal, comprovante de Pix, conta de água, luz, internet, celular ou gás, ou boleto) e responda SOMENTE com JSON: {"kind":"receipt" ou "bill","amount":número ou null,"date":"AAAA-MM-DD" (em conta ou boleto use o VENCIMENTO; em comprovante a data da compra/pagamento) ou null,"merchant":"estabelecimento, empresa ou favorecido, curto","payment":"Pix|Dinheiro|Débito|Crédito|Boleto|Transferência|Outro|","type":"expense" ou "income","category":"Moradia|Alimentação|Transporte|Saúde|Lazer|Educação|Cartão de Crédito|Outros","service":"luz|agua|gas|internet|celular|" ,"reference":"mês de referência ou vazio","barcode":"linha digitável ou vazio"}';
+const DOC_PROMPT='Leia este documento brasileiro (nota ou cupom fiscal, comprovante de Pix, conta de água, luz, internet, celular ou gás, ou boleto) e responda SOMENTE com JSON: {"kind":"receipt" ou "bill","amount":número ou null,"date":"AAAA-MM-DD" (em conta ou boleto use o VENCIMENTO; em comprovante a data da compra/pagamento) ou null,"merchant":"estabelecimento, empresa ou favorecido, curto","payment":"Pix|Dinheiro|Débito|Crédito|Boleto|Transferência|Outro|","type":"expense" ou "income","category":"Moradia|Alimentação|Transporte|Saúde|Lazer|Educação|Vestuário|Cartão de Crédito|Outros","service":"luz|agua|gas|internet|celular|" ,"reference":"mês de referência ou vazio","barcode":"linha digitável ou vazio"}';
 
 // ---------- normalização
 function aiItem(o,src){
@@ -4880,6 +4881,20 @@ txRow=(orig=>function(t,showDate){
   return h.replace(/<span class="badge[^"]*">(Atrasado|Pendente)<\/span>/,`<span class="badge ${late?'late':'card'}">${late?'Fatura vencida':'Na fatura '+shortDate(v.due)}</span>`);
 })(txRow);
 (()=>{const st=document.createElement('style');st.textContent=`.badge.card{background:rgba(99,102,241,.16);color:#a5b4fc}[data-theme=light] .badge.card{color:#4f46e5}`;document.head.appendChild(st);})();
+
+/* =====================================================================
+   34. CATEGORIA VESTUÁRIO (roupas, calçados e acessórios)
+   ===================================================================== */
+hooks.afterLoad.push(()=>{
+  const st=S();st.migr=st.migr||{};if(st.migr.vest)return;
+  st.migr.vest=true;
+  const L=st.categories&&st.categories.expense;
+  if(Array.isArray(L)&&!L.some(c=>norm(c.name)==='vestuario')){
+    const k=L.findIndex(c=>c.name==='Cartão de Crédito'||c.name==='Outros');
+    L.splice(k<0?L.length:k,0,{name:'Vestuário',icon:'👕',color:'#14b8a6'});
+  }
+  saveSettings(false);if(!state.loading)render();
+});
 
 boot();
 </script>
