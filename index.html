@@ -4685,7 +4685,8 @@ function cxLocal(text,close){
     else{const k=l.match(/^(\d{1,2})\s+(jan|fev|mar|abr|mai|jun|jul|ago|set|out|nov|dez)\w*\s+(.+?)\s+(-?\s?(?:R\$\s?)?-?\d{1,3}(?:\.\d{3})*,\d{2})(\s?-)?$/i);if(!k)return;dm=`${k[1]}/${MES[k[2].toLowerCase()]}`;m=[l,dm,k[3],k[4],k[5]];}
     const neg=/-/.test(m[3])||!!m[4],amount=parseMoney(m[3].replace('-',''));if(!(amount>0))return;
     const desc=m[2].trim(),n=norm(desc);
-    if(/pagamento (recebido|efetuado)|pagto|pgto|saldo anterior|total (da|desta) fatura|credito de pagamento/.test(n))return;
+    if(/saldo anterior|total (da|desta) fatura/.test(n))return;
+    if(/pagamento|pagto|pgto|credito de pagamento/.test(n)){out.push({date:cxYear(dm,close),description:desc,amount,pay:true,advance:/antecip|adiant|parcial/.test(n)?true:null});return;}
     const inst=desc.match(/(?:parc(?:ela)?\.?\s*)?(\d{1,2})\s?(?:\/|de)\s?(\d{1,2})\s*$/i);
     out.push({date:cxYear(dm,close),description:desc,amount,refund:neg||/estorno|reembolso|cashback/.test(n),installment:inst&&+inst[2]>1&&+inst[1]<=+inst[2]?`${+inst[1]}/${+inst[2]}`:''});
   });
@@ -4694,8 +4695,9 @@ function cxLocal(text,close){
 function cxPrompt(c,iv){
   return `Esta é a fatura (ou extrato) do cartão de crédito “${c.name}”. A fatura vai de ${fmtDate(iv.start)} a ${fmtDate(iv.close)} e vence em ${fmtDate(iv.due)}.
 Liste TODOS os lançamentos da fatura, um por linha do extrato, incluindo compras parceladas, anuidade, IOF, juros, tarifas e estornos. Hoje é ${todayStr()}.
-NÃO inclua: pagamento da fatura anterior ("pagamento recebido/efetuado"), saldo anterior, total da fatura, limites ou resumos.
-Responda SOMENTE com JSON: {"due":"AAAA-MM-DD ou vazio","items":[{"date":"AAAA-MM-DD","description":"nome curto do estabelecimento","amount":número positivo,"refund":true se for estorno/crédito/reembolso,"installment":"3/10" se for parcela ou vazio,"category":"uma de: ${activeCats('expense').join(', ')}"}]}
+NÃO coloque em "items": pagamentos, saldo anterior, total da fatura, limites ou resumos.
+PAGAMENTOS: liste em "payments" toda linha de pagamento/crédito de pagamento do extrato, com "advance": true se for um pagamento ANTECIPADO/PARCIAL que abate desta fatura, ou false se for o pagamento da fatura ANTERIOR.
+Responda SOMENTE com JSON: {"due":"AAAA-MM-DD ou vazio","payments":[{"date":"AAAA-MM-DD","description":"texto","amount":número positivo,"advance":true|false}],"items":[{"date":"AAAA-MM-DD","description":"nome curto do estabelecimento","amount":número positivo,"refund":true se for estorno/crédito/reembolso,"installment":"3/10" se for parcela ou vazio,"category":"uma de: ${activeCats('expense').join(', ')}"}]}
 Use a data REAL de cada lançamento, como está no documento (mesmo se for depois de ${fmtDate(iv.close)}). Datas sem ano: use o ano mais próximo de ${fmtDate(iv.close)}. Em parcelas, a data é a da compra original. Valores com ponto de milhar e vírgula decimal (1.234,56 = 1234.56).`;
 }
 function instOf(t){
@@ -4714,6 +4716,16 @@ function cxPlace(i,c,iv){
 }
 function cxClampDate(d,iv){return !d||d<iv.start?iv.start:d>iv.close?iv.close:d;}
 function cxFinish(raw,c,iv){
+  // pagamentos: o adiantado abate desta fatura; o da fatura anterior é ignorado
+  const prevDue=dueOfClose(c,addMonths(iv.close,-1)),had=(c.prepay||{})[iv.close]||[];
+  CX.pays=raw.filter(o=>o&&o.pay).map(o=>{
+    const amount=round2(typeof o.amount==='string'?parseMoney(o.amount):Number(o.amount));if(!(amount>0))return null;
+    const date=/^\d{4}-\d{2}-\d{2}$/.test(String(o.date||''))?o.date:'';
+    const isPrev=o.advance===false||(o.advance==null&&date&&Math.abs(diffDays(date,prevDue))<=4);
+    const dup=had.some(x=>Math.abs(x.amount-amount)<.01&&(!date||x.date===date));
+    return {desc:String(o.description||'Pagamento').trim().slice(0,60),amount,date,prev:isPrev,dup,on:!isPrev&&!dup};
+  }).filter(Boolean);
+  raw=raw.filter(o=>o&&!o.pay);
   CX.items=raw.map(o=>{
     const amount=round2(typeof o.amount==='string'?parseMoney(o.amount):Number(o.amount));if(!(amount>0)||amount>1e7)return null;
     let desc=String(o.description||'').replace(/\s+/g,' ').trim().slice(0,70)||'Compra no cartão';
@@ -4741,14 +4753,16 @@ function cxSheet0(){
   const offs=[-3,-2,-1,0,1].map(k=>{const v=invoice(c,k);return `<option value="${k}" ${k===CX.off?'selected':''}>Fatura de ${monthLabel(v.due.slice(0,7)).toLowerCase()} (vence ${shortDate(v.due)})</option>`;}).join('');
   let body;
   if(CX.busy)body=`<div class="cx-busy"><div class="cx-spin"></div><b>${esc(CX.busy)}</b><p class="muted small">Faturas longas podem levar até um minuto.</p></div>`;
-  else if(CX.items.length){
+  else if(CX.items.length||(CX.pays||[]).length){
     const sel=CX.items.filter(i=>i.on),tot=round2(sel.reduce((a,i)=>a+(i.refund?-i.amount:i.amount),0)),dups=CX.items.filter(i=>i.dup).length;
     body=`<p class="muted small" style="margin-top:0">Encontrei <b>${CX.items.length}</b> lançamento${CX.items.length>1?'s':''}. Desmarque o que não quiser lançar.${dups?` <b>${dups}</b> parece${dups>1?'m':''} já estar no app e ficou desmarcado.`:''}</p>
      <div class="cx-list">${CX.items.map((i,k)=>`<div class="cx-it ${i.on?'':'off'}" id="cxr${k}"><input type="checkbox" id="cxk${k}" data-cx="${k}" ${i.on?'checked':''}><div class="grow"><label for="cxk${k}" class="cx-nm"><b>${esc(i.desc)}</b><span class="${i.refund?'income':'expense'}">${i.refund?'+':'−'} ${brl(i.amount)}</span></label><small class="muted">${shortDate(i.orig||i.date)} · ${i.refund?'estorno':`<select class="cx-cat" data-cxc="${k}" aria-label="Categoria de ${esc(i.desc)}">${activeCats('expense').map(n=>`<option ${n===i.cat?'selected':''}>${esc(n)}</option>`).join('')}</select>`}${i.dup?' · <span class="cx-dup">já lançado?</span>':''}${i.close!==iv.close?` · <span class="cx-next">→ fatura de ${monthLabel(dueOfClose(c,i.close).slice(0,7)).toLowerCase()}</span>`:''}</small></div></div>`).join('')}</div>
      <p class="muted small" id="cx-split" style="margin:8px 0 0">${cxSplit(c,iv)}</p>
+     ${(CX.pays||[]).length?`<div class="due-h" style="margin-top:14px"><span>Pagamentos no extrato</span></div><div class="cx-list" style="max-height:none">${CX.pays.map((x,k)=>`<div class="cx-it ${x.on?'':'off'}"><input type="checkbox" id="cxp${k}" data-cxp="${k}" ${x.on?'checked':''}><div class="grow"><label for="cxp${k}" class="cx-nm"><b>${esc(x.desc)}</b><span class="income">${brl(x.amount)}</span></label><small class="muted">${x.date?shortDate(x.date)+' · ':''}${x.dup?'<span class="cx-dup">já registrado</span>':x.prev?'parece ser o pagamento da fatura anterior':'<b>abate desta fatura</b> (pagamento adiantado)'}</small></div></div>`).join('')}</div><p class="muted small" style="margin:6px 0 0">Marque só o pagamento adiantado/parcial desta fatura. Ele reduz o valor a pagar, sem virar receita nem despesa.</p>`:''}
+     <p class="small" id="cx-paysum" style="margin:8px 0 0">${cxPaySum(iv)}</p>
      ${CX.items.some(i=>i.ins&&i.ins.n<i.ins.of)?`<label class="cc-main" style="margin:12px 0 0"><input type="checkbox" id="cx-future" ${CX.future!==false?'checked':''}> <span><b>Criar as parcelas futuras</b><small class="muted">As próximas parcelas já entram nas faturas seguintes. Na próxima importação, elas são reconhecidas e não duplicam.</small></span></label>`:''}
      <div class="row-between" style="margin:8px 0 12px"><span class="muted" id="cx-n">${sel.length} selecionado${sel.length===1?'':'s'}</span><b id="cx-tot">Total ${brl(tot)}</b></div>
-     <button class="btn primary block" id="cx-go" data-action="cx-save" ${sel.length?'':'disabled'}>${cxBtn(c,iv)}</button>
+     <button class="btn primary block" id="cx-go" data-action="cx-save" ${sel.length||(CX.pays||[]).some(x=>x.on)?'':'disabled'}>${cxBtn(c,iv)}</button>
      <button class="btn ghost block" style="margin-top:8px" data-action="cx-reset">Ler outro arquivo</button>`;
   }else body=`<p class="muted small" style="margin-top:0">Envie o <b>PDF da fatura</b> (do app ou do e-mail do banco) ou <b>fotos/prints</b> das páginas do extrato. Eu leio linha por linha e lanço cada compra na data dela, como pendente na fatura.</p>
      ${CX.err?`<div class="notice" role="alert">${CX.err}</div>`:''}
@@ -4767,12 +4781,21 @@ function cxUpdate(){
   const n=$('#cx-n'),t=$('#cx-tot'),g=$('#cx-go');
   if(n)n.textContent=`${sel.length} selecionado${sel.length===1?'':'s'}`;
   if(t)t.textContent=`Total ${brl(tot)}`;
-  if(g){g.disabled=!sel.length;g.textContent=cxBtn(c,iv);}
+  if(g){g.disabled=!sel.length&&!(CX.pays||[]).some(x=>x.on);g.textContent=cxBtn(c,iv);}
+  const ps=$('#cx-paysum');if(ps)ps.innerHTML=cxPaySum(iv);
+  $$('#sheet [data-cxp]').forEach(b=>{const x=CX.pays[+b.dataset.cxp];if(x)x.on=b.checked;const r=b.closest('.cx-it');if(r)r.classList.toggle('off',!b.checked);});
+  if(ps)ps.innerHTML=cxPaySum(iv);
   const sp=$('#cx-split');if(sp)sp.innerHTML=cxSplit(c,iv);
 }
 // resumo de quantas compras caem em outra fatura (compras depois da virada)
+function cxPaySum(iv){
+  const pp=(CX.pays||[]).filter(x=>x.on);if(!pp.length)return '';
+  const tot=round2(CX.items.filter(i=>i.on&&i.close===iv.close).reduce((a,i)=>a+(i.refund?-i.amount:i.amount),0)+iv.total),pv=round2(pp.reduce((a,x)=>a+x.amount,0));
+  return `Fatura: ${brl(tot)} − pago adiantado ${brl(pv)} = <b>falta pagar ${brl(Math.max(0,round2(tot-pv-(iv.prepaid||0))))}</b>${iv.prepaid?` (já havia ${brl(iv.prepaid)} adiantado)`:''}`;
+}
 function cxBtn(c,iv){
-  const sel=CX.items.filter(i=>i.on),out=sel.filter(i=>i.close!==iv.close).length;
+  const sel=CX.items.filter(i=>i.on),out=sel.filter(i=>i.close!==iv.close).length,np=(CX.pays||[]).filter(x=>x.on).length;
+  if(!sel.length&&np)return `Registrar ${np} pagamento${np>1?'s':''} adiantado${np>1?'s':''}`;
   return out?`Lançar ${sel.length} lançamento${sel.length>1?'s':''} (${sel.length-out} nesta fatura)`:`Lançar ${sel.length} na fatura de ${monthLabel(iv.due.slice(0,7)).toLowerCase()}`;
 }
 function cxSplit(c,iv){
@@ -4807,6 +4830,7 @@ async function cxRead(){
       const parts=[...texts.map((t,i)=>({text:`Texto do PDF ${i+1}:\n${t.slice(0,60000)}`})),...imgs.map(d=>({inline_data:{mime_type:'image/jpeg',data:d}})),{text:cxPrompt(c,iv)}];
       const r=await AI.gen(parts,{timeout:150000});
       raw=Array.isArray(r&&r.items)?r.items:Array.isArray(r)?r:[];
+      if(r&&Array.isArray(r.payments))raw=raw.concat(r.payments.map(x=>({...x,pay:true,advance:x.advance===true?true:x.advance===false?false:null})));
       // a fatura diz o vencimento: escolhe a fatura certa no app
       if(r&&/^\d{4}-\d{2}-\d{2}$/.test(String(r.due||''))&&r.due!==iv.due){
         for(const k of [-3,-2,-1,0,1,2]){if(Math.abs(diffDays(invoice(c,k).due,r.due))<=3){CX.off=k;break;}}
@@ -4829,14 +4853,15 @@ document.addEventListener('change',e=>{
   else if(t.dataset&&t.dataset.cx!=null){const i=CX.items[+t.dataset.cx];if(i){i.on=t.checked;cxUpdate();}}
   else if(t.dataset&&t.dataset.cxc!=null){const i=CX.items[+t.dataset.cxc];if(i)i.cat=t.value;}
   else if(t.id==='cx-future')CX.future=t.checked;
+  else if(t.dataset&&t.dataset.cxp!=null){const x=(CX.pays||[])[+t.dataset.cxp];if(x){x.on=t.checked;cxUpdate();}}
 });
 Object.assign(actions,{
-  'cx-open'(){Object.assign(CX,{files:[],pass:'',items:[],off:state.cardOff,busy:false,err:'',needPass:false,future:true});cxSheet();},
-  'cx-reset'(){Object.assign(CX,{files:[],pass:'',items:[],busy:false,err:'',needPass:false});cxSheet();},
+  'cx-open'(){Object.assign(CX,{files:[],pass:'',items:[],pays:[],off:state.cardOff,busy:false,err:'',needPass:false,future:true});cxSheet();},
+  'cx-reset'(){Object.assign(CX,{files:[],pass:'',items:[],pays:[],busy:false,err:'',needPass:false});cxSheet();},
   'cx-pass'(){CX.pass=($('#cx-pass')||{}).value||'';if(CX.pass)cxRead();},
   async 'cx-save'(el){
     const c=S().cards.find(x=>x.id===state.cardSel)||mainCard();if(!c)return;
-    const sel=CX.items.filter(i=>i.on);if(!sel.length)return;el.disabled=true;
+    const sel=CX.items.filter(i=>i.on),pays=(CX.pays||[]).filter(x=>x.on);if(!sel.length&&!pays.length)return;el.disabled=true;
     const now=new Date().toISOString(),list=[];
     sel.forEach(i=>{
       const one={userId:state.user.uid,type:i.refund?'income':'expense',category:i.refund?(activeCats('income').includes('Outros')?'Outros':activeCats('income')[0]):i.cat,
@@ -4852,9 +4877,10 @@ Object.assign(actions,{
         list.push({...one,date:addMonths(i.date,m-i.ins.n),description:`${cxBase(i.desc)} (${m}/${i.ins.of})`,note:undefined,groupId:gid,installment:{n:m,of:i.ins.of}});
       }
     });
-    const ok=await safe(()=>DB.addTx(list));el.disabled=false;if(!ok)return;
+    const ok=list.length?await safe(()=>DB.addTx(list)):true;el.disabled=false;if(!ok)return;
+    if(pays.length){const close=invoice(c,CX.off).close;addPrepay(c.id,close,pays.map(x=>({date:x.date||todayStr(),amount:x.amount,desc:x.desc,src:'extrato'})));await saveSettings(false);}
     const nf=list.length-sel.length;
-    state.cardOff=CX.off;closeSheet();render();toast(`${sel.length} lançamento${sel.length>1?'s':''} da fatura ✓${nf>0?` + ${nf} parcela${nf>1?'s':''} futura${nf>1?'s':''}`:''}`);
+    state.cardOff=CX.off;closeSheet();render();toast([sel.length?`${sel.length} lançamento${sel.length>1?'s':''} da fatura ✓${nf>0?` + ${nf} parcela${nf>1?'s':''} futura${nf>1?'s':''}`:''}`:'',pays.length?`pagamento adiantado registrado ✓`:''].filter(Boolean).join(' · '));
   }
 });
 // botão na tela do cartão
@@ -5155,6 +5181,69 @@ viewCard=(orig=>function(){
   if(!P||!(P.items.length||P.cfgWrong))return h;
   return h.replace('<button class="cx-btn" data-action="cx-open">',`<button class="cx-btn" data-action="fix-open" style="border-color:rgba(245,158,11,.6)"><span class="cx-ic">🔧</span><span class="grow"><b>Revisar fatura ${esc(P.c.name)}</b><small>${P.items.length} lançamento${P.items.length===1?'':'s'} importado${P.items.length===1?'':'s'} com data a corrigir${P.cfgWrong?' + fechamento/vencimento do cartão':''}</small></span>${ico('chevR')}</button><button class="cx-btn" data-action="cx-open">`);
 })(viewCard);
+
+/* =====================================================================
+   39. PAGAMENTO ADIANTADO / PARCIAL DA FATURA: reduz o valor a pagar (não é receita nem despesa)
+   ===================================================================== */
+const prepList=(c,close)=>((c&&c.prepay)||{})[close]||[];
+const prepSum=(c,close)=>round2(prepList(c,close).reduce((a,x)=>a+(+x.amount||0),0));
+function addPrepay(cid,close,list){
+  S().cards=S().cards.map(c=>{if(c.id!==cid)return c;const pp={...(c.prepay||{})},cur=[...(pp[close]||[])];
+    list.forEach(x=>{if(!cur.some(y=>Math.abs(y.amount-x.amount)<.01&&y.date===x.date))cur.push({id:uid(),...x,amount:round2(x.amount)});});pp[close]=cur;return {...c,prepay:pp};});
+}
+invoice=(orig=>function(c,off=0){
+  const v=orig(c,off);v.prepaid=prepSum(c,v.close);v.gross=v.open;
+  if(v.prepaid){v.open=round2(Math.max(0,v.open-v.prepaid));}
+  v.toPay=round2(Math.max(0,v.total-v.prepaid));
+  return v;
+})(invoice);
+cardInfo=(orig=>function(c){
+  const r=orig(c);let pp=0;Object.keys(c.prepay||{}).forEach(k=>{if(!(c.paid||{})[k])pp+=prepSum(c,k);});
+  if(pp){r.used=round2(Math.max(0,r.used-pp));const lim=Number(c.limit)||0;r.avail=round2(lim-r.used);r.pct=lim>0?r.used/lim*100:0;}
+  return r;
+})(cardInfo);
+dueList=(orig=>function(m){
+  const d=orig(m);d.cards.forEach(o=>{o.prepaid=prepSum(o.c,o.close);o.amount=round2(o.amount-o.prepaid);});
+  d.cards=d.cards.filter(o=>o.amount>0);
+  d.total=round2(d.cards.reduce((a,o)=>a+o.amount,0)+d.bills.reduce((a,t)=>a+t.amount,0));return d;
+})(dueList);
+txForDue=(orig=>function(w){
+  const out=orig(w);if(!w)return out;
+  return out.map(o=>{if(!String(o.id||'').startsWith('inv_'))return o;const [cid,close]=o.id.slice(4).split('|'),c=S().cards.find(x=>x.id===cid);return {...o,amount:round2(o.amount-prepSum(c,close))};}).filter(o=>!String(o.id||'').startsWith('inv_')||o.amount>0);
+})(txForDue);
+// tela do cartão: mostra o adiantado e deixa registrar/remover
+viewCard=(orig=>function(){
+  let h=orig();const c=S().cards.find(x=>x.id===state.cardSel);if(!c)return h;
+  const iv=invoice(c,state.cardOff),pp=prepList(c,iv.close);
+  const box=`<div class="card pp-box">${pp.length?`<div class="row-between"><b>Pago adiantado</b><b class="income">− ${brl(iv.prepaid)}</b></div>${pp.map(x=>`<div class="pp-row"><span class="muted small">${shortDate(x.date)} · ${esc(x.desc||'Pagamento adiantado')}</span><span class="small">${brl(x.amount)}</span><button class="mb" data-action="pp-del" data-id="${esc(x.id)}" aria-label="Remover pagamento">✕</button></div>`).join('')}
+    <div class="row-between" style="margin-top:8px"><span>Total das compras</span><span>${brl(iv.total)}</span></div><div class="row-between"><b>Falta pagar</b><b>${brl(iv.toPay)}</b></div>`:''}
+    <button class="btn ghost block" ${pp.length?'style="margin-top:10px"':''} data-action="pp-new">＋ Registrar pagamento adiantado</button></div>`;
+  h=h.replace(/(<div class="cc-nav">)/,box+'$1');
+  if(iv.prepaid)h=h.replace(/<div class="big" data-count="[^"]*">[^<]*<\/div>/,`<div class="big" data-count="${iv.toPay}">${brl(iv.toPay)}</div><div class="small" style="opacity:.85;margin-top:-4px">a pagar · compras ${brl(iv.total)} − adiantado ${brl(iv.prepaid)}</div>`);
+  return h;
+})(viewCard);
+Object.assign(actions,{
+  'pp-new'(){
+    const c=S().cards.find(x=>x.id===state.cardSel);if(!c)return;const iv=invoice(c,state.cardOff);
+    openSheet(`<h3>Pagamento adiantado</h3><p class="muted small" style="margin-top:0">${esc(c.name)} · fatura de ${monthLabel(iv.due.slice(0,7)).toLowerCase()} (vence ${fmtDate(iv.due)}). Reduz o valor a pagar desta fatura. Não vira receita nem despesa.</p>
+     <div class="field"><label for="pp-val">Valor pago</label><input id="pp-val" class="input big-in" inputmode="decimal" placeholder="0,00" autofocus></div>
+     <div class="field"><label for="pp-date">Data do pagamento</label><input id="pp-date" class="input" type="date" value="${todayStr()}"></div>
+     <p id="pp-err" class="err" role="alert"></p><button class="btn primary block" data-action="pp-save">Registrar</button>`);
+  },
+  async 'pp-save'(){
+    const c=S().cards.find(x=>x.id===state.cardSel);if(!c)return;const v=parseMoney($('#pp-val').value),d=$('#pp-date').value;
+    if(isNaN(v)||v<=0){$('#pp-err').textContent='Informe o valor pago.';return;}
+    addPrepay(c.id,invoice(c,state.cardOff).close,[{date:/^\d{4}-\d{2}-\d{2}$/.test(d)?d:todayStr(),amount:v,desc:'Pagamento adiantado',src:'manual'}]);
+    await saveSettings(false);closeSheet();render();toast('Pagamento adiantado registrado ✓');
+  },
+  async 'pp-del'(el){
+    const c=S().cards.find(x=>x.id===state.cardSel);if(!c)return;const close=invoice(c,state.cardOff).close;
+    if(!await confirmSheet('Remover pagamento','O valor volta a contar como a pagar nesta fatura.','Remover',true))return;
+    S().cards=S().cards.map(x=>x.id!==c.id?x:{...x,prepay:{...(x.prepay||{}),[close]:prepList(x,close).filter(p=>p.id!==el.dataset.id)}});
+    await saveSettings(false);render();
+  }
+});
+(()=>{const st=document.createElement('style');st.textContent=`.pp-box{margin-top:14px;padding:14px 16px}.pp-row{display:flex;align-items:center;gap:10px;justify-content:space-between;padding:4px 0}.pp-row .mb{width:30px;height:30px}`;document.head.appendChild(st);})();
 
 boot();
 </script>

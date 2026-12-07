@@ -37,7 +37,7 @@ function cardInvoices(tx, cards) {
     const k = c.id + '|' + close, o = inv.get(k) || { type: 'expense', status: 'pending', date: due, description: `Fatura ${c.name}`, amount: 0 };
     o.amount += t.type === 'income' ? -(+t.amount || 0) : (+t.amount || 0); inv.set(k, o);
   }
-  inv.forEach(o => { if (o.amount > 0) out.push(o); });
+  inv.forEach((o, k) => { const [cid, close] = k.split('|'), c = cards.find(x => x.id === cid), pp = ((c && c.prepay) || {})[close] || []; o.amount -= pp.reduce((a, x) => a + (+x.amount || 0), 0); if (o.amount > 0.009) out.push(o); });
   return out;
 }
 function billsMsg(tx, today, days) {
