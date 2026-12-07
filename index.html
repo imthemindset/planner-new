@@ -5031,6 +5031,38 @@ Object.assign(actions,{
 .due-tot{margin:16px 0;font-size:17px}
 `;document.head.appendChild(st);})();
 
+/* =====================================================================
+   37. CONFERÊNCIA DOS TOTAIS: estorno no cartão reduz despesas (não é receita) + alerta de fatura contada em dobro
+   ===================================================================== */
+const isCardRefund=t=>t.type==='income'&&!!txCard(t);
+sums=(orig=>function(list){
+  const s=orig(list);
+  list.forEach(t=>{if(isCardRefund(t)){s.income-=t.amount;s.expense-=t.amount;}});
+  ['income','expense','investment','pendingOut'].forEach(k=>{s[k]=round2(s[k]||0);});
+  return s;
+})(sums);
+catTotals=(orig=>function(list,type){
+  const o=orig(list.filter(t=>!isCardRefund(t)),type);
+  // o estorno abate da categoria da compra estornada (mesmo cartão, nome parecido); senão, da maior categoria
+  if(type==='expense')list.filter(isCardRefund).forEach(t=>{
+    const c=(txCard(t)||{}).id,nm=String(t.description).replace(/^estorno:?\s*/i,'');
+    const buy=state.tx.find(x=>x.type==='expense'&&(txCard(x)||{}).id===c&&x.amount>=t.amount&&cxSim(x.description,nm));
+    let k=buy&&o[buy.category]!=null?buy.category:Object.entries(o).sort((a,b)=>b[1]-a[1]).map(e=>e[0])[0];
+    if(k)o[k]=round2(Math.max(0,o[k]-t.amount));
+  });
+  return o;
+})(catTotals);
+// “Pagamento da fatura” lançado como despesa + compras do cartão lançadas = o mesmo gasto contado duas vezes
+function doubleInvoice(m){
+  if(!S().cards.length)return [];
+  return monthTx(m).filter(t=>t.type==='expense'&&!txCard(t)&&(t.category==='Cartão de Crédito'||/\bfatura\b/.test(norm(t.description)))&&/\b(fatura|cartao)\b/.test(norm(t.description+' '+t.category))&&t.amount>=50);
+}
+insights=(orig=>function(m,s,ps){
+  const out=orig(m,s,ps),d=doubleInvoice(m);
+  if(d.length)out.unshift({tone:'warn',i:'⚠️',t:`<b>Possível gasto em dobro:</b> “${esc(d[0].description)}” (${brl(d[0].amount)}) parece ser o pagamento de uma fatura. As compras do cartão já contam como despesa; se elas estão lançadas, exclua esse pagamento ou use “Marcar fatura como paga” na aba do cartão.`});
+  return out.slice(0,5);
+})(insights);
+
 boot();
 </script>
 </body>

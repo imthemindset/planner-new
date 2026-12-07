@@ -44,7 +44,7 @@ const accName = t => { const a = [...accounts, ...cards].find(x => x.id === t.ac
 const ms = Math.min(28, Math.max(1, +(st.prefs && st.prefs.monthStart) || 1));
 const range = m => { const start = `${m}-${pad(ms)}`; return { start, end: addDays(addMonths(start, 1), -1) }; };
 const inM = (t, m) => { const r = range(m); return t.date >= r.start && t.date <= r.end; };
-const sums = l => { const s = { income: 0, expense: 0, investment: 0, pend: 0 }; l.forEach(t => { s[t.type] = r2((s[t.type] || 0) + t.amount); if (t.status === 'pending' && t.type !== 'income') s.pend = r2(s.pend + t.amount); }); return s; };
+const sums = l => { const s = { income: 0, expense: 0, investment: 0, pend: 0 }; l.forEach(t => { if (t.type === 'income' && cardOf(t)) { s.expense = r2(s.expense - t.amount); return; } s[t.type] = r2((s[t.type] || 0) + t.amount); if (t.status === 'pending' && t.type !== 'income') s.pend = r2(s.pend + t.amount); }); return s; };
 
 const mt = tx.filter(t => inM(t, month)), s = sums(mt), R = range(month);
 const cat = {}; mt.filter(t => t.type === 'expense').forEach(t => { cat[t.category || 'Outros'] = r2((cat[t.category || 'Outros'] || 0) + t.amount); });
