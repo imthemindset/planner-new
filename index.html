@@ -5082,6 +5082,80 @@ insights=(orig=>function(m,s,ps){
   return out.slice(0,5);
 })(insights);
 
+/* =====================================================================
+   38. REVISÃO DAS FATURAS IMPORTADAS ANTES DA CORREÇÃO (Santander: fecha dia 02, vence dia 08)
+   A importação antiga trocava a data de compras fora do período e guardava a original em “Compra original em …”.
+   Aqui o app acha essas compras, mostra o que vai mudar e só altera com confirmação.
+   ===================================================================== */
+const FIX={name:'santander',closing:2,due:8};
+function fixPlan(){
+  const c=S().cards.find(x=>norm(x.name).includes(FIX.name));if(!c)return null;
+  const cNew={...c,closing:FIX.closing,due:FIX.due},cfgWrong=+c.closing!==FIX.closing||+c.due!==FIX.due;
+  const mapClose=cl=>`${cl.slice(0,7)}-${pad(FIX.closing)}`;
+  const nameOf=(cc,close)=>monthLabel(dueOfClose(cc,close).slice(0,7)).toLowerCase();
+  const items=[];
+  state.tx.forEach(t=>{
+    if((txCard(t)||{}).id!==c.id||t.type==='investment')return;
+    const tagged=(t.tags||[]).includes('fatura'),oldClose=txClose(t,c);
+    let date=t.date,inv=/^\d{4}-\d{2}-\d{2}$/.test(String(t.invClose||''))?t.invClose:'',note=t.note||'',why='';
+    const m=String(note).match(/^Compra original em (\d{2})\/(\d{2})\/(\d{4})$/);
+    if(tagged&&m&&!instOf(t)){
+      const orig=`${m[3]}-${m[2]}-${m[1]}`;
+      if(orig!==t.date){
+        if(orig>t.date){date=orig;inv='';why='compra depois da virada (estava com a data do fechamento)';}
+        else{
+          const C0=cfgWrong?mapClose(invClose(c,t.date)):invClose(c,t.date),start=addDays(addMonths(C0,-1),1);
+          if(diffDays(orig,start)<=10){date=orig;inv=C0;why='cobrada pelo banco nesta fatura (data real restaurada)';}
+          else{date=orig;inv='';why='data real restaurada';}
+        }
+        note='';
+      }
+    }else if(tagged&&cfgWrong){
+      const keep=mapClose(oldClose);
+      if(invClose(cNew,date)!==keep){inv=keep;why='mantida na fatura em que o banco cobrou';}
+    }
+    const before=oldClose,after=inv||invClose(cNew,date);
+    if(date!==t.date||(inv||'')!==(t.invClose||'')||note!==(t.note||''))
+      items.push({t,patch:{date,invClose:inv,note},why,from:nameOf(c,before),to:nameOf(cNew,after),moved:nameOf(c,before)!==nameOf(cNew,after)});
+  });
+  return {c,cfgWrong,items,mapClose};
+}
+function openFix(){
+  const P=fixPlan();if(!P)return;
+  const {c,cfgWrong,items}=P;
+  const rows=items.map(x=>`<div class="due-row"><span class="grow"><b>${esc(x.t.description)}</b><small class="muted">${brl(x.t.amount)} · data ${shortDate(x.t.date)}${x.patch.date!==x.t.date?` → <b>${shortDate(x.patch.date)}</b>`:''} · fatura de ${x.from}${x.moved?` → <b>${x.to}</b>`:''}</small><small class="muted">${esc(x.why)}</small></span></div>`).join('');
+  openSheet(`<h3>🔧 Revisar fatura ${esc(c.name)}</h3>
+   ${cfgWrong?`<div class="notice">O cartão está configurado para fechar dia <b>${c.closing}</b> e vencer dia <b>${c.due}</b>. Vou corrigir para fechar dia <b>${FIX.closing}</b> e vencer dia <b>${FIX.due}</b>.</div>`:`<p class="muted small" style="margin-top:0">Cartão: fecha dia ${FIX.closing}, vence dia ${FIX.due} ✓</p>`}
+   ${items.length?`<p class="muted small">Encontrei <b>${items.length}</b> lançamento${items.length>1?'s':''} importado${items.length>1?'s':''} para ajustar:</p><div class="cx-list">${rows}</div>`:`<p class="muted small">Nenhum lançamento importado precisa de ajuste. ${cfgWrong?'Só a configuração do cartão.':'Está tudo certo.'}</p>`}
+   ${items.length||cfgWrong?`<button class="btn primary block" style="margin-top:14px" data-action="fix-apply">Corrigir ${items.length?items.length+' lançamento'+(items.length>1?'s':''):''}${items.length&&cfgWrong?' e o cartão':cfgWrong?'o cartão':''}</button>`:''}
+   <button class="btn ghost block" style="margin-top:8px" data-action="fix-later">${items.length||cfgWrong?'Agora não':'Fechar'}</button>`);
+}
+Object.assign(actions,{
+  'fix-open'(){openFix();},
+  'fix-later'(){closeSheet();S().migr=S().migr||{};S().migr.santFixSeen=todayStr();saveSettings(false);},
+  async 'fix-apply'(el){
+    const P=fixPlan();if(!P)return;el.disabled=true;el.textContent='Corrigindo…';
+    const ok=await safe(async()=>{for(const x of P.items)await DB.updTx(x.t.id,x.patch);});
+    if(!ok){el.disabled=false;el.textContent='Tentar de novo';return;}
+    if(P.cfgWrong){
+      const paid={};Object.entries(P.c.paid||{}).forEach(([k,v])=>{paid[P.mapClose(k)]=v;});
+      S().cards=S().cards.map(x=>x.id===P.c.id?{...x,closing:FIX.closing,due:FIX.due,paid}:x);
+    }
+    S().migr=S().migr||{};S().migr.santFix=todayStr();await saveSettings(false);
+    closeSheet();render();toast(`Fatura ${P.c.name} revisada ✓${P.items.length?` ${P.items.length} ajuste${P.items.length>1?'s':''}`:''}`);
+  }
+});
+// abre sozinho uma vez se houver algo para corrigir; e fica um atalho na tela do cartão enquanto houver
+hooks.afterLoad.push(()=>{
+  const m=S().migr||{};if(m.santFix||m.santFixSeen===todayStr())return;
+  const P=fixPlan();if(P&&(P.items.length||P.cfgWrong))setTimeout(openFix,700);
+});
+viewCard=(orig=>function(){
+  const h=orig(),P=fixPlan();
+  if(!P||!(P.items.length||P.cfgWrong))return h;
+  return h.replace('<button class="cx-btn" data-action="cx-open">',`<button class="cx-btn" data-action="fix-open" style="border-color:rgba(245,158,11,.6)"><span class="cx-ic">🔧</span><span class="grow"><b>Revisar fatura ${esc(P.c.name)}</b><small>${P.items.length} lançamento${P.items.length===1?'':'s'} importado${P.items.length===1?'':'s'} com data a corrigir${P.cfgWrong?' + fechamento/vencimento do cartão':''}</small></span>${ico('chevR')}</button><button class="cx-btn" data-action="cx-open">`);
+})(viewCard);
+
 boot();
 </script>
 </body>
